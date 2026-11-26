@@ -360,6 +360,8 @@ and Linux binaries.
 
 ## Scenario format
 
+A creature fixture accepts `distance` (0–100 yd along `+x` from its owner, default 3) or explicit 2D offsets `dx` and
+`dy` (-100–100 yd each, planar distance at most 100 yd, mutually exclusive with `distance`).
 A creature fixture accepts `spell_hit_bonus` (0–100 percentage points) for its native spell hit modifier, read by
 magic hit rolls (`MagicSpellHitResult`), and `melee_hit_bonus` (0–100) for its native melee hit modifier
 (`m_modMeleeHitChance`), which `MeleeSpellMissChance` subtracts for its melee attacks and melee-class spells.
@@ -372,6 +374,9 @@ template's lowest level (`creature_classlevelstats` at `minlevel` times the temp
 time. A template with a level range otherwise rolls its level at spawn, and its armor with it. Melee damage, mana
 and the other level-derived stats still follow the rolled level; health comes from the `health` field. The
 conformance generator sets it on every creature fixture ([ADR 0658](../../docs/adr/0658-pin-generated-fixture-armor-to-the-template-minimum.md)).
+Optional `face_caster: true` orients the spawned fixture creature toward its `owner` player (`SetOrientation`,
+`SetFacingToObject` and home orientation) so front-arc mechanics such as parry are reachable; omitted or `false`
+leaves the default spawn orientation unchanged.
 
 Start from [scenarios/frostbolt.json](scenarios/frostbolt.json). Schema version 1 accepts up to eight players,
 twelve creatures and 10,000 sequential steps (twelve since ADR 0221; eight before). Schema version 2 raises the
@@ -394,7 +399,7 @@ case (an omitted field is disabled) and is likewise run exclusively. Its optiona
 `AllowTwoSide.Interaction.Group`, which keeps the configured value when omitted. Optional `chat_log: true`
 turns `CoA.ChatLog.Enable` on for that case and back to the configured state when it ends, and is likewise run
 exclusively; with it, `chat_log_max_pending` (1-1000000) sets `CoA.ChatLog.MaxPendingRows` for the case. Optional `battleground_kill_xp: true` turns `Battleground.GiveXPForKills` on for that case in the same
-way, and is likewise run exclusively. Optional
+way, and is likewise run exclusively. Optional `max_player_level` (1-255) sets `MaxPlayerLevel` for that case and restores it when the case ends, and is likewise run exclusively. Optional
 `ptr_character_copy: true` makes this realm both the source and the target of `.ptr copy` for that case, with no
 cooldown, and is likewise run exclusively. Queued copies load and report within a 5-second poll, so wait after
 the command before asserting. With it, `ptr_character_copy_interruption: "before_load"` or `"after_load"` stops
@@ -525,6 +530,7 @@ assert stable maximums and final levels when testing damage coefficients.
 | `pvp` | Player `actor`, boolean `enabled`: native PvP toggle request. Disabling retains the ordinary flag-removal timer. |
 | `set_moving` | Player `actor`, boolean `enabled`: fixture the native forward movement flag for cast restriction tests. Optional `flag`: `forward` (default), `backward`, `strafe_left`, `strafe_right` or `falling` (airborne, as during a jump). |
 | `relocate` | Player `actor`, optional `dx`, `dy`, `dz` (yards, -20 to 20): move the actor through the native position update a client movement packet applies, so movement and turning interrupts run; no packet is sent. With `around_owner` (a player) and `around_entry` the actor is placed instead at that player's present owned creature of the entry, `radius` + both combat reaches + `edge_offset` (default 0, -5 to 5) yd away along `bearing` (radians on the world axes, default 0), at the creature's height; the record holds the `distance`. |
+| `relocate_to_creature` | Player `actor`, `entry`, optional `radius` (yards, 1-60, default 20): move the actor in the same way to the horizontal position of the nearest living creature of that entry, keeping the actor's height. |
 | `move_point` | Fixture creature `actor` (not `stationary`), `dx`, optional `dy` (yards, -100 to 100): a running point move from its position; speed auras apply to the move as it runs. |
 | `fall` | Player `actor`, `height` (yards, 1 to 60): a harness-simulated landing. The fall start is set `height` yards above the actor through `Player::UpdateFallInformationIfNeed` (as a client's first falling packet does), then `Player::HandleFall` is called with a landing `MovementInfo` at the actor's position, as `MSG_MOVE_FALL_LAND` reaches it in `WorldSession::ProcessMovementInfo`. Refused for a dead, GM, god-mode, hovering, feather-falling, flying, in-flight, swimming or physically immune player. The record carries `height`, `fall_time_ms`, `safe_fall` (SPELL_AURA_SAFE_FALL total), `fall_damage_rate` (Rate.Damage.Fall) and `health_lost`. |
 | `group` | `actor`, `target`, optional `loot_method` (0-4) and `master_looter` (a player id, read with `loot_method`) and `raid` (boolean): fixture party; creates the actor's group if needed, adds an ungrouped player and sets the loot method and master looter; `raid: true` then makes the group a raid. |
@@ -582,7 +588,9 @@ assert stable maximums and final levels when testing damage coefficients.
 | `set_health_pct` | Player `actor`, `pct` (1..99) and exactly one of `entry` (nearest living creature within 100 yards) or `target` (creature fixture id): deals the missing health as direct damage from the actor through `Unit::DealDamage`, so damage-driven phase hooks fire. Refuses to raise health. Use `attack_nearby` with `kill: true` for an early exit through the normal death path. |
 | `reset_cooldown` | Player `actor`, `spell`: reset that native spell cooldown between independent cases. |
 | `restore_charges` | Player `actor`, `spell`: restore the native charge pool between independent cases. Separate from ordinary cooldowns. |
-| `cast_until_aura` | Player `actor`, `spell`, `aura`, `every_ms`, `max_casts`; optional `target`, `cast_power` (with optional `power`, default 0) and `reset_cooldown`: every `every_ms` of game time while the actor lacks `aura`, run the fixtures and submit the same cast as `cast`; stop at the first poll that reads the aura or once the last of `max_casts` casts had its `every_ms`. The step never sets the aura; its record carries `attempts` and `stopped` (`aura` or `cap`), and a judged read of the aura must follow it (ADR 1195). |
+| `cast_until_aura` | Player `actor`, `spell`, `aura`, `every_ms`, `max_casts`; optional `target`, `stop_target` (scenario unit checked for `aura`, default `actor`; ADR 1297), `cast_power` (with optional `power`, default 0) and `reset_cooldown`: every `every_ms` of game time while `stop_target` lacks `aura`, run the fixtures and submit the same cast as `cast`; stop at the first poll that reads the aura or once the last of `max_casts` casts had its `every_ms`. The step never sets the aura; its record carries `attempts` and `stopped` (`aura` or `cap`), and a judged read of the aura must follow it (ADR 1195). |
+| `cast_until_owned_creature` | Player `actor`, `spell`, `entry`, `every_ms`, `max_casts`; optional `target`, `cast_power` (with optional `power`, default 0) and `reset_cooldown`: every `every_ms` of game time while no living owned creature of `entry` is present, run the fixtures and submit the same cast as `cast`; stop at the first poll that reads a living owned creature of `entry` or once the last of `max_casts` casts had its `every_ms`. The step never spawns the creature; its record carries `attempts` and `stopped` (`creature` or `cap`), and a judged read of `owned_creature_count` must follow it (ADR 1296). |
+| `attack_until_swings` | Player `actor`, `target`, `swings` (1..50), `timeout_ms`; optional `hand` (0 main hand, 1 off hand, default 0): starts melee auto-attack (`SubmitAttackSwing`), polls `meleeAttacksByHand[hand]` on every world update, and sends `CMSG_ATTACKSTOP` on the first tick that reaches `swings` (or at `timeout_ms`). Records `swings` and `stopped` (`swings` or `timeout`) (ADR 1309). |
 | `wait` | `ms`: let the world continue updating for that much game time. |
 | `snapshot` | `actor`, `metric`, `save_as`: remember a numeric observation. |
 | `assert` | `actor`, `metric`, `equals` and/or `min`/`max`: check an observation. |
@@ -638,7 +646,7 @@ Metrics: `health`, `max_health`, `creature_type`, `power`, `max_power`, `alive`,
 `owned_creature_remaining_ms`, `charm_entry`, `charm_distance`, `charm_aura_stacks`, `owned_creature_sent_faction`,
 `controls_self`, `charmed`, `private_instance`, `dynamic_object`, `dynamic_object_count`,
 `dynamic_object_duration_ms`, `dynamic_object_height`, `dynamic_object_radius`, `dynamic_object_size`, `distance`,
-`spell_proc_count`, `spell_proc_chance`,
+`spell_proc_count`, `spell_proc_chance`, `spell_proc_cooldown_ms`,
 `aura_proc_rate`, `spell_cast_count`, `temporary_spell_replacement`,
 `carried_aura_count` (how many of the `spells` list the unit carries, optionally only from `caster`; for an
 effect that picks one of several auras at random),
@@ -770,6 +778,8 @@ accepts `effect` (default 0). These queries submit no attack.
 `melee_attack_count` counts the actor's native melee combat packets, including extra attacks and misses.
 `melee_damage_count` counts only those dealing positive damage. Both accept `hand` (0 main hand, 1 off hand).
 `melee_damage_total` sums the positive melee damage in those packets and accepts the same hand filter.
+`melee_misses_dealt`, `melee_dodges_dealt` and `melee_parries_dealt` count the actor's outgoing melee swings that
+missed (excluding `VICTIMSTATE_EVADES`), were dodged, or were parried, accepting optional `hand` (0 or 1).
 Both damage metrics also accept the booleans `critical`, `glancing` and `blocked`, which keep only the hits whose
 packet carries (true) or lacks (false) the critical, glancing or block flag; `critical: false, glancing: false,
 blocked: false` selects plain hits.
@@ -886,7 +896,9 @@ snapshot it on one unit and assert another `relative_to` it to show that two uni
 These two count metrics accept each other's snapshots with `relative_to`. Subtract an engraving aura's proc count
 from its payload's total cast count to isolate a talent that casts the same payload without aura attribution.
 `spell_proc_chance` requires `spell` and reads the loaded `spell_proc` Chance, after a zero is replaced by the DBC
-ProcChance. `aura_proc_rate` requires `spell` (an aura on the actor), `target` and `type_mask` (proc flags), and runs
+ProcChance. `spell_proc_cooldown_ms` requires `spell` and reads the loaded `spell_proc` Cooldown, the internal
+cooldown each aura carries between procs.
+`aura_proc_rate` requires `spell` (an aura on the actor), `target` and `type_mask` (proc flags), and runs
 the aura's full proc decision, database filters, conditions, script CheckProc and the native chance roll, `trials`
 times (default 40000) on one synthetic event. It reports the percentage that would proc, without running the proc.
 The event deals 1000 damage, or 1000 effective healing with `heal`, from the actor to `target`, or from `target` to
@@ -1043,11 +1055,7 @@ when none was sent; the client refuses a cast without that aura before the reque
 `client_removals_keeping_buttons_for` counts its removed notices ending in a zero byte, which Extensions.dll
 answers without clearing the spell's action buttons. `client_spell_row_restored` returns 1 when the last two
 `SMSG_PATCH_SPELL` rows for `spell` are the same row, first with `SPELL_ATTR0_DO_NOT_DISPLAY` and then without.
-Each player starts with the Spell rows the client MPQs carry for the server's spell patches (the rows the server
-would send for `spell`), and `SMSG_PATCH_SPELL` rows the server sends replace them. `client_spell_row_contains`
-requires `spell` and `text` and returns 1 when the client's current row for `spell` contains `text`, 0 when not,
-or -1 without a row; `client_spell_row_u32` requires `spell` and `index` and returns that dword of the row (the
-`SMSG_PATCH_SPELL` layout, ID at 0), or -1.
+The model reads attributes only from rows the server sent, not from the client's own tables.
 `temporary_spell_replacement` requires `spell` and returns the spell ID currently standing in for it on the
 player's bars. `Player::GetTemporarySpellReplacement` returns the queried spell itself when nothing replaces
 it, so the unreplaced reading is that spell's own ID, never zero. It reads server-side state, not what the
@@ -1174,6 +1182,15 @@ lists them in the step record as `auras`: `spell`, `caster` (GUID), `caster_entr
 each (a read only, ADR 0652).
 `owned_creature_spell_cast_count` counts the casts of `spell` by that owned creature in its map instance (the
 harness cast counter), and `game_time_ms` reads the server's game time in milliseconds (reads only, ADR 0485).
+`owned_creature_total_cast_count` counts the casts of a living owned creature of `entry` in its map instance across all
+spells (or of one optional `spell`), with optional boolean `triggered` (default `true`; `false` counts only
+non-triggered casts so triggered sub-effects do not inflate a single cast) and optional boolean `cumulative` (default
+`false`; `true` reads the cumulative count across all summons of `entry` owned by `actor`, remaining readable after
+despawn); returns `-1` when `cumulative` is `false` and no living owned creature of `entry` is present (read only,
+ADR 1296).
+`owned_creature_copy_x` and `owned_creature_copy_y` read the X and Y world coordinates of the `index`-th (`0..31`)
+living owned creature of `entry` sorted ascending by GUID (returning `NaN` when fewer than `index + 1` living copies
+exist; read only, ADR 1311).
 `owned_creature_attack_time_ms` and `owned_creature_crit_chance` read the same creature's main-hand swing interval
 (`UNIT_FIELD_BASEATTACKTIME`) and its melee crit chance against the unit named by `target`.
 `owned_creature_run_speed_rate`, `owned_creature_attack_power`, `owned_creature_spell_power`,
@@ -1191,6 +1208,11 @@ entry `item`.
 `owned_creature_react_state` reads the same creature's `GetReactState()` (0 passive, 1 defensive, 2 aggressive).
 `owned_creature_avoided_count` counts the swings of creatures of `entry` that their victim dodged or parried, from the
 victim state of every `SMSG_ATTACKERSTATEUPDATE` the actor received.
+`melee_blocks_taken_count` and `melee_blocks_taken_total` count and sum `blocked_amount` on incoming
+`SMSG_ATTACKERSTATEUPDATE` hits carrying `HITINFO_BLOCK` for the player `actor`, with optional `block_kind`
+(`all` default, `normal` partial block equal to `GetShieldBlockValue()`, `critical` partial block equal to
+`2 * GetShieldBlockValue()`, `other` partial block with any other amount, and `full` for `VICTIMSTATE_BLOCKS` on
+`melee_blocks_taken_count` only; reads only, ADR 1310).
 `owned_creature_threat_multiplier` and `threat_multiplier` (the actor) read the threat multiplier the threat manager
 applies for `school_mask` (default Physical), `GetTotalAuraMultiplierByMiscMask(SPELL_AURA_MOD_THREAT)`.
 `owned_creature_spell_crit_chance` reads the owned creature's base spell crit chance (`m_baseSpellCritChance`).
@@ -1498,8 +1520,8 @@ template's) sets the hover anim tier; it is a swimmer when its movement allows s
 its template has no display or is a transport (types 11 and 15). A creature's displays are the spawn's model and
 every template model; a gameobject's is its template display. A display is `client` when its id is a record of
 `CreatureDisplayInfo.dbc` or `GameObjectDisplayInfo.dbc` under `DataDir/dbc` (the client set the server
-enforces), `server_only` when only the server store has it (a row of the `*_dbc` world tables, which the client
-MPQs carry), and `missing` otherwise.
+enforces), `server_only` when only the server store has it (a row of the `*_dbc` world tables, streamed to clients
+by the display patch service), and `missing` otherwise.
 
 Known limits: a spawn on the wrong floor layer (a cave spawn placed on the terrain above the cave) stands on
 ground and reads as grounded; a wrong but existing model needs an external reference; positions changed at
