@@ -115,6 +115,27 @@ class RunnerTests(unittest.TestCase):
             with self.subTest(owner=owner), self.assertRaisesRegex(ValueError, 'earlier player'):
                 run.validate(self.scenario)
 
+    def test_a_scenario_admits_sixteen_creatures(self):
+        creature = self.scenario['creatures'][0]
+        for count, valid in ((16, True), (17, False)):
+            scenario = copy.deepcopy(self.scenario)
+            scenario['creatures'] = [creature] + [{**creature, 'id': f'target{index}'} for index in range(1, count)]
+            with self.subTest(count=count):
+                if valid:
+                    self.assertIs(run.validate(scenario), scenario)
+                else:
+                    with self.assertRaises(ValueError):
+                        run.validate(scenario)
+
+    def test_spell_cooldown_modify_count_reads_one_spell(self):
+        scenario = copy.deepcopy(self.scenario)
+        scenario['steps'].append({'action': 'assert', 'actor': 'caster', 'metric': 'spell_cooldown_modify_count',
+                                  'spell': 116, 'equals': 0})
+        self.assertIs(run.validate(scenario), scenario)
+        del scenario['steps'][-1]['spell']
+        with self.assertRaises(ValueError):
+            run.validate(scenario)
+
     def test_nearby_creature_count_filters_require_valid_scope_and_ranges(self):
         for filters in ({}, {'min_level': 16, 'max_level': 17}, {'min_home_distance': 1}, {'spell': 210866}):
             scenario = copy.deepcopy(self.scenario)
@@ -463,6 +484,28 @@ class RunnerTests(unittest.TestCase):
             with self.subTest(owner=owner), self.assertRaisesRegex(ValueError, 'owner needs a player'):
                 run.validate(self.scenario)
 
+    def test_nearby_gameobjects_take_one_entry_or_a_list(self):
+        use = {'action': 'use_nearby_gameobject', 'actor': 'caster', 'entries': [710014, 710015, 710016]}
+        count = {'action': 'assert', 'actor': 'caster', 'metric': 'nearby_gameobject_count',
+                 'entries': [710014, 710015], 'equals': 1}
+        self.scenario['steps'] += [use, count]
+        self.assertIs(run.validate(self.scenario), self.scenario)
+        for step in (use, count):
+            for change, error in (({'entry': 710014}, 'entry or entries'),
+                                  ({'entries': None}, 'entry or entries'),
+                                  ({'entries': []}, 'entries must be a list'),
+                                  ({'entries': [710014, 710014]}, 'duplicate'),
+                                  ({'entries': [0]}, 'entries')):
+                scenario = copy.deepcopy(self.scenario)
+                changed = scenario['steps'][-2 if step is use else -1]
+                for key, value in change.items():
+                    if value is None:
+                        changed.pop(key)
+                    else:
+                        changed[key] = value
+                with self.subTest(action=step['action'], change=change), self.assertRaisesRegex(ValueError, error):
+                    run.validate(scenario)
+
     def test_spell_cast_and_proc_counts_can_share_relative_snapshots(self):
         for measured, captured in (('spell_cast_count', 'spell_proc_count'),
                                    ('spell_proc_count', 'spell_cast_count')):
@@ -750,6 +793,47 @@ class RunnerTests(unittest.TestCase):
             with self.subTest(value=value), self.assertRaisesRegex(ValueError, 'creature_scaling must be boolean'):
                 run.validate(scenario)
 
+    def test_dungeon_difficulty_accepts_heroic_percentages_in_range(self):
+        for value in ({'heroic': {}}, {'heroic': {'health': 150}},
+                      {'heroic': {'health': 5, 'physical_damage': 1100, 'magic_damage': 50.5}}):
+            scenario = copy.deepcopy(self.scenario)
+            scenario['dungeon_difficulty'] = value
+            self.assertIs(run.validate(scenario), scenario)
+        for value, error in (({}, 'dungeon_difficulty'), ({'heroic': 150}, 'dungeon_difficulty.heroic'),
+                             ({'mythic': {}}, 'dungeon_difficulty'),
+                             ({'heroic': {'armor': 100}}, 'dungeon_difficulty.heroic'),
+                             ({'heroic': {'health': 4}}, 'dungeon_difficulty.heroic.health: value is too small'),
+                             ({'heroic': {'magic_damage': 1101}}, 'heroic.magic_damage: value is too large'),
+                             ({'heroic': {'physical_damage': '200'}}, 'physical_damage: expected a finite number'),
+                             ({'heroic': {'health': True}}, 'health: expected a finite number')):
+            scenario = copy.deepcopy(self.scenario)
+            scenario['dungeon_difficulty'] = value
+            with self.subTest(value=value), self.assertRaisesRegex(ValueError, error):
+                run.validate(scenario)
+
+    def test_dungeon_difficulty_accepts_per_map_overrides(self):
+        for value in ({'heroic': {'maps': {}}}, {'heroic': {'maps': {'34': {}}}},
+                      {'heroic': {'health': 120, 'maps': {'34': {'health': 150, 'physical_damage': 200,
+                                                                  'magic_damage': 50.5},
+                                                          '4294967295': {'health': 5}}}}):
+            scenario = copy.deepcopy(self.scenario)
+            scenario['dungeon_difficulty'] = value
+            self.assertIs(run.validate(scenario), scenario)
+        for value, error in (({'heroic': {'maps': []}}, 'heroic.maps: expected an object'),
+                             ({'heroic': {'maps': {'Stockade': {}}}}, 'heroic.maps.Stockade: the key must be a map id'),
+                             ({'heroic': {'maps': {'0': {}}}}, 'heroic.maps.0: the key must be a map id'),
+                             ({'heroic': {'maps': {'-34': {}}}}, 'heroic.maps.-34: the key must be a map id'),
+                             ({'heroic': {'maps': {'4294967296': {}}}}, 'the key must be a map id'),
+                             ({'heroic': {'maps': {'34': 150}}}, 'heroic.maps.34: expected an object'),
+                             ({'heroic': {'maps': {'34': {'armor': 100}}}}, 'heroic.maps.34: unknown fields'),
+                             ({'heroic': {'maps': {'34': {'health': 4}}}}, 'maps.34.health: value is too small'),
+                             ({'heroic': {'maps': {'34': {'magic_damage': 1101}}}}, 'maps.34.magic_damage: value is'),
+                             ({'heroic': {'maps': {'34': {'health': '150'}}}}, 'maps.34.health: expected a finite')):
+            scenario = copy.deepcopy(self.scenario)
+            scenario['dungeon_difficulty'] = value
+            with self.subTest(value=value), self.assertRaisesRegex(ValueError, error):
+                run.validate(scenario)
+
     def test_vanity_ownership_needs_unlock_all_and_accepts_starter_item_ids(self):
         for value in ({'unlock_all': False}, {'unlock_all': True, 'starter_items': []},
                       {'unlock_all': False, 'starter_items': [98457, 134987]}):
@@ -766,13 +850,14 @@ class RunnerTests(unittest.TestCase):
             with self.subTest(value=value), self.assertRaisesRegex(ValueError, error):
                 run.validate(scenario)
 
-    def test_two_side_accepts_boolean_trade_and_mail(self):
-        for value in ({}, {'trade': True}, {'trade': False, 'mail': True}):
+    def test_two_side_accepts_boolean_trade_mail_and_auction(self):
+        for value in ({}, {'trade': True}, {'trade': False, 'mail': True}, {'auction': True}):
             scenario = copy.deepcopy(self.scenario)
             scenario['two_side'] = value
             self.assertIs(run.validate(scenario), scenario)
         for value, error in ((True, 'two_side: expected an object'), ({'trade': 1}, 'two_side.trade must be boolean'),
-                             ({'mail': 'true'}, 'two_side.mail must be boolean'), ({'auction': True}, 'two_side')):
+                             ({'mail': 'true'}, 'two_side.mail must be boolean'),
+                             ({'auction': 1}, 'two_side.auction must be boolean'), ({'bank': True}, 'two_side')):
             scenario = copy.deepcopy(self.scenario)
             scenario['two_side'] = value
             with self.subTest(value=value), self.assertRaisesRegex(ValueError, error):
@@ -858,6 +943,120 @@ class RunnerTests(unittest.TestCase):
             scenario = copy.deepcopy(self.scenario)
             scenario['chat_log'] = value
             with self.subTest(value=value), self.assertRaisesRegex(ValueError, 'chat_log must be boolean'):
+                run.validate(scenario)
+
+    def test_economy_log_rows_takes_an_event_and_typed_filters(self):
+        rows = {'action': 'assert', 'actor': 'caster', 'metric': 'economy_log_rows', 'economy_event': 'vendor_buy',
+                'item': 159, 'economy_count': 5, 'economy_gold': -25, 'economy_tokens': -300, 'economy_cost_item': 1297307,
+                'economy_cost_count': 500, 'economy_source': 900008, 'economy_save': False, 'economy_other': 'caster',
+                'economy_other_account': 'caster', 'economy_item_of': 159, 'equals': 1}
+        scenario = copy.deepcopy(self.scenario)
+        scenario['economy_log'] = True
+        scenario['steps'].insert(0, rows)
+        self.assertIs(run.validate(scenario), scenario)
+        for change, error in (({'economy_event': 'gold_farm'}, 'unknown economy_event'),
+                              ({'economy_event': None}, 'economy_event belongs to economy_log_rows'),
+                              ({'metric': 'item_count'}, 'economy_event belongs to economy_log_rows'),
+                              ({'economy_save': 1}, 'economy_save must be boolean'),
+                              ({'economy_count': -1}, 'economy_count'),
+                              ({'economy_source': 2**32}, 'economy_source'),
+                              ({'economy_gold': 2**63}, 'economy_gold'),
+                              ({'actor': 'target'}, 'economy_log_rows needs a player'),
+                              ({'economy_other': 'target'}, 'economy_other must name a player'),
+                              ({'economy_other_account': 'nobody'}, 'economy_other_account must name a player'),
+                              ({'economy_item_of': 0}, 'economy_item_of')):
+            step = {key: value for key, value in {**rows, **change}.items() if value is not None}
+            scenario = copy.deepcopy(self.scenario)
+            scenario['steps'].insert(0, step)
+            with self.subTest(change=change), self.assertRaisesRegex(ValueError, error):
+                run.validate(scenario)
+        for value in ('yes', 1):
+            scenario = copy.deepcopy(self.scenario)
+            scenario['economy_log'] = value
+            with self.subTest(economy_log=value), self.assertRaisesRegex(ValueError, 'economy_log must be boolean'):
+                run.validate(scenario)
+
+    def test_economy_log_rows_takes_store_buy_and_a_token_minimum(self):
+        rows = {'action': 'assert', 'actor': 'caster', 'metric': 'economy_log_rows', 'economy_event': 'store_buy',
+                'economy_min_tokens': 300, 'equals': 1}
+        scenario = copy.deepcopy(self.scenario)
+        scenario['economy_log'] = True
+        scenario['steps'].insert(0, rows)
+        self.assertIs(run.validate(scenario), scenario)
+        for change, error in (({'economy_min_tokens': 2**63}, 'economy_min_tokens'),
+                              ({'economy_min_tokens': 1.5}, 'economy_min_tokens'),
+                              ({'metric': 'item_count', 'economy_event': None}, 'economy fields belong to economy_log_rows')):
+            step = {key: value for key, value in {**rows, **change}.items() if value is not None}
+            scenario = copy.deepcopy(self.scenario)
+            scenario['steps'].insert(0, step)
+            with self.subTest(change=change), self.assertRaisesRegex(ValueError, error):
+                run.validate(scenario)
+
+    def test_economy_log_queued_counts_a_players_waiting_rows(self):
+        scenario = copy.deepcopy(self.scenario)
+        scenario['steps'].insert(0, {'action': 'assert', 'actor': 'caster', 'metric': 'economy_log_queued', 'equals': 0})
+        self.assertIs(run.validate(scenario), scenario)
+        scenario = copy.deepcopy(self.scenario)
+        scenario['steps'].insert(0, {'action': 'assert', 'actor': 'target', 'metric': 'economy_log_queued', 'equals': 0})
+        with self.assertRaisesRegex(ValueError, 'economy_log_queued needs a player'):
+            run.validate(scenario)
+
+    def test_economy_log_cleanup_takes_a_day_count(self):
+        step = {'action': 'economy_log_cleanup', 'actor': 'caster', 'days_ahead': 91}
+        for days in (91, 3650):
+            scenario = copy.deepcopy(self.scenario)
+            scenario['steps'].insert(0, {**step, 'days_ahead': days})
+            self.assertIs(run.validate(scenario), scenario)
+        for change, error in (({'days_ahead': -1}, 'days_ahead'), ({'days_ahead': 3651}, 'days_ahead'),
+                              ({'days_ahead': '91'}, 'days_ahead')):
+            scenario = copy.deepcopy(self.scenario)
+            scenario['steps'].insert(0, {**step, **change})
+            with self.subTest(change=change), self.assertRaisesRegex(ValueError, error):
+                run.validate(scenario)
+        scenario = copy.deepcopy(self.scenario)
+        scenario['steps'].insert(0, {'action': 'economy_log_cleanup', 'actor': 'caster'})
+        with self.assertRaises(ValueError):
+            run.validate(scenario)
+
+    def test_economy_log_keep_days_takes_a_day_count_in_an_economy_log_case(self):
+        step = {'action': 'economy_log_keep_days', 'actor': 'caster', 'days': 180}
+        for days in (0, 180, 3650):
+            scenario = copy.deepcopy(self.scenario)
+            scenario['economy_log'] = True
+            scenario['steps'].insert(0, {**step, 'days': days})
+            self.assertIs(run.validate(scenario), scenario)
+        for change, error in (({'days': -1}, 'days'), ({'days': 3651}, 'days'), ({'days': '180'}, 'days')):
+            scenario = copy.deepcopy(self.scenario)
+            scenario['economy_log'] = True
+            scenario['steps'].insert(0, {**step, **change})
+            with self.subTest(change=change), self.assertRaisesRegex(ValueError, error):
+                run.validate(scenario)
+        scenario = copy.deepcopy(self.scenario)
+        scenario['steps'].insert(0, step)
+        with self.assertRaisesRegex(ValueError, 'needs "economy_log": true'):
+            run.validate(scenario)
+
+    def test_auction_id_is_a_packet_field_naming_an_item_entry(self):
+        packet = {'action': 'client_packet', 'actor': 'caster', 'opcode': 599,
+                  'fields': [{'actor_guid': 'target'}, {'auction_id': 765}]}
+        scenario = copy.deepcopy(self.scenario)
+        scenario['steps'].insert(0, packet)
+        self.assertIs(run.validate(scenario), scenario)
+        scenario = copy.deepcopy(self.scenario)
+        scenario['steps'].insert(0, {**packet, 'fields': [{'auction_id': 2**32}]})
+        with self.assertRaises(ValueError):
+            run.validate(scenario)
+
+    def test_money_mail_id_is_a_packet_field_naming_a_copper_amount(self):
+        packet = {'action': 'client_packet', 'actor': 'caster', 'opcode': 581,
+                  'fields': [{'gameobject_guid': 142119}, {'money_mail_id': 50}]}
+        scenario = copy.deepcopy(self.scenario)
+        scenario['steps'].insert(0, packet)
+        self.assertIs(run.validate(scenario), scenario)
+        for value in (0, 2**32, '50'):
+            scenario = copy.deepcopy(self.scenario)
+            scenario['steps'].insert(0, {**packet, 'fields': [{'money_mail_id': value}]})
+            with self.subTest(value=value), self.assertRaises(ValueError):
                 run.validate(scenario)
 
     def test_quest_log_size_accepts_the_native_and_extended_range(self):
@@ -959,7 +1158,7 @@ class RunnerTests(unittest.TestCase):
                 run.validate(scenario)
 
     def test_system_mail_needs_a_known_kind_and_an_item(self):
-        for kind in ('postmaster', 'reward', 'recovery', 'refund', 'server'):
+        for kind in ('postmaster', 'reward', 'recovery', 'refund', 'server', 'self'):
             scenario = copy.deepcopy(self.scenario)
             scenario['steps'].insert(0, {'action': 'system_mail', 'actor': 'caster', 'item': 6948, 'kind': kind})
             self.assertIs(run.validate(scenario), scenario)
@@ -1582,7 +1781,7 @@ class RunnerTests(unittest.TestCase):
             scenario['steps'].append({'action': 'snapshot', 'actor': 'caster', 'metric': metric,
                                       'spell': 116, 'target': 'target', 'periodic': True, 'save_as': 'tick'})
             self.assertIs(run.validate(scenario), scenario)
-            for change in ({'periodic': 1}, {'metric': 'spell_log_count'}):
+            for change in ({'periodic': 1}, {'metric': 'spell_heal_absorb_total'}):
                 invalid = copy.deepcopy(scenario)
                 invalid['steps'][-1].update(change)
                 with self.assertRaises(ValueError):
@@ -1768,6 +1967,28 @@ class RunnerTests(unittest.TestCase):
             del invalid['steps'][-1]['spell']
             with self.subTest(metric=metric, spell=None), self.assertRaises(ValueError):
                 run.validate(invalid)
+
+    def test_spell_log_metrics_take_a_boolean_periodic_filter(self):
+        for metric in ('spell_log_count', 'spell_absorb_total', 'spell_resist_total', 'spell_damage_with_resist_total'):
+            scenario = copy.deepcopy(self.scenario)
+            scenario['steps'].append({'action': 'assert', 'actor': 'caster', 'metric': metric, 'spell': 116,
+                                      'target': 'target', 'critical': False, 'periodic': True, 'min': 0})
+            with self.subTest(metric=metric):
+                self.assertIs(run.validate(scenario), scenario)
+            invalid = copy.deepcopy(scenario)
+            invalid['steps'][-1]['periodic'] = 'yes'
+            with self.subTest(metric=metric, periodic='yes'), self.assertRaises(ValueError):
+                run.validate(invalid)
+
+    def test_weapon_damage_max_takes_a_hand_up_to_ranged(self):
+        scenario = copy.deepcopy(self.scenario)
+        scenario['steps'].append({'action': 'assert', 'actor': 'caster', 'metric': 'weapon_damage_max', 'hand': 2,
+                                  'min': 0})
+        self.assertIs(run.validate(scenario), scenario)
+        invalid = copy.deepcopy(scenario)
+        invalid['steps'][-1]['hand'] = 3
+        with self.assertRaises(ValueError):
+            run.validate(invalid)
 
     def test_spell_heal_absorb_total_needs_a_spell_and_takes_the_caster_target_and_critical_filters(self):
         scenario = copy.deepcopy(self.scenario)
