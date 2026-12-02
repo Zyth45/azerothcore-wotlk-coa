@@ -5,6 +5,7 @@
 #include "CoAOtherSideDamage.h"
 #include "Containers.h"
 #include "Creature.h"
+#include "DynamicObject.h"
 #include "GameObject.h"
 #include "GameObjectAI.h"
 #include "GameTime.h"
@@ -783,7 +784,6 @@ enum DarkandleEvents : uint32
     EVENT_DARK_FIRE_CIRCLES,
     EVENT_DARK_FIRE_LINE,
     EVENT_DARK_EARTHQUAKE,
-    EVENT_DARK_QUAKE_END,
     EVENT_DARK_FIERCE_BLOW,
 };
 
@@ -806,8 +806,11 @@ constexpr float DarkandleTriggerRange = 12.0f;
 constexpr float DarkandleAttackRange = 100.0f;
 constexpr float DarkandleArenaRadius = 20.0f;
 constexpr float DarkandleCandleRange = 60.0f;
-constexpr uint32 EarthquakeRadiusIndex = 13;
-constexpr uint32 EarthquakeMarkerMs = 3000;
+constexpr uint32 EarthquakeRadiusIndex = 40;
+constexpr uint32 EarthquakeGroundRadiusIndex = 13;
+constexpr float EarthquakeReach = 9.0f;
+constexpr uint32 EarthquakeMarkerMs = 7000;
+constexpr uint32 EarthquakeGroundMs = EarthquakeMarkerMs - 1000;
 constexpr uint32 DarkandleEscapeMs = 3000;
 constexpr Milliseconds DarkandleTeleportDelay = 3800ms;
 constexpr Milliseconds DarkandleAfterTeleport = 1100ms;
@@ -826,6 +829,7 @@ struct boss_coa_vaults_darkandle : public ScriptedAI
         _devoured = false;
         _pleaded = false;
         _escapeMs = 0;
+        _quakeEndMs = 0;
         _devourMs = 0;
         if (_introDone)
         {
@@ -885,6 +889,7 @@ struct boss_coa_vaults_darkandle : public ScriptedAI
         _summons.DespawnAll();
         me->RemoveAllDynObjects();
         _escapeMs = 0;
+        _quakeEndMs = 0;
         _devourMs = 0;
         me->SetControlled(false, UNIT_STATE_ROOT);
         ScriptedAI::EnterEvadeMode(why);
@@ -896,6 +901,16 @@ struct boss_coa_vaults_darkandle : public ScriptedAI
         {
             UpdateIntro(diff);
             return;
+        }
+        if (_quakeEndMs)
+        {
+            if (_quakeEndMs > diff)
+                _quakeEndMs -= diff;
+            else
+            {
+                _quakeEndMs = 0;
+                me->RemoveAllDynObjects();
+            }
         }
         if (_escapeMs)
         {
@@ -938,11 +953,8 @@ struct boss_coa_vaults_darkandle : public ScriptedAI
                     Talk(SAY_QUAKE);
                     MarkEarthquake();
                     DoCastAOE(SPELL_EARTHQUAKE);
-                    _events.ScheduleEvent(EVENT_DARK_QUAKE_END, 7s);
+                    _quakeEndMs = EarthquakeGroundMs;
                     _events.Repeat(20s);
-                    break;
-                case EVENT_DARK_QUAKE_END:
-                    me->RemoveAllDynObjects();
                     break;
                 case EVENT_DARK_FIERCE_BLOW:
                     DoCastVictim(SPELL_FIERCE_BLOW);
@@ -1011,7 +1023,11 @@ private:
         Creature* marker = me->SummonCreature(NPC_SOUND_HELPER, me->GetPosition(), TEMPSUMMON_TIMED_DESPAWN, EarthquakeMarkerMs);
         if (!marker)
             return;
-        marker->AddAura(SPELL_QUAKE_ZONE, marker);
+        if (Aura* zone = marker->AddAura(SPELL_QUAKE_ZONE, marker))
+        {
+            zone->SetMaxDuration(EarthquakeMarkerMs);
+            zone->SetDuration(EarthquakeMarkerMs);
+        }
     }
 
     void StartEscape()
@@ -1095,6 +1111,7 @@ private:
     EventMap _events;
     std::vector<ObjectGuid> _candles;
     uint32 _escapeMs = 0;
+    uint32 _quakeEndMs = 0;
     uint32 _devourMs = 0;
     bool _introStarted = false;
     bool _introDone = false;
@@ -2082,9 +2099,18 @@ class spell_coa_vaults_damage_aura : public AuraScript
             amount = Rolled(caster, GetUnitOwner(), itr->second.tick, GetSpellInfo());
     }
 
+    bool InsideQuake(Unit* target)
+    {
+        if (BaseSpellId(GetSpellInfo()->Id) != SPELL_EARTHQUAKE)
+            return true;
+        DynamicObject const* ground = GetOwner()->ToDynObject();
+        return !ground || target->GetExactDist(ground) <= EarthquakeReach;
+    }
+
     void Register() override
     {
         DoEffectCalcAmount += AuraEffectCalcAmountFn(spell_coa_vaults_damage_aura::CalcTick, EFFECT_ALL, SPELL_AURA_PERIODIC_DAMAGE);
+        DoCheckAreaTarget += AuraCheckAreaTargetFn(spell_coa_vaults_damage_aura::InsideQuake);
     }
 };
 class spell_coa_vaults_void_wrath : public AuraScript
@@ -2187,9 +2213,10 @@ public:
             case 257105:
             case 257106:
             case 257107:
-                if (SpellRadiusEntry const* radius = sSpellRadiusStore.LookupEntry(EarthquakeRadiusIndex))
-                    for (SpellEffectInfo& effect : info->Effects)
-                        if (effect.RadiusEntry)
+                for (SpellEffectInfo& effect : info->Effects)
+                    if (effect.RadiusEntry)
+                        if (SpellRadiusEntry const* radius = sSpellRadiusStore.LookupEntry(
+                            effect.Effect == SPELL_EFFECT_PERSISTENT_AREA_AURA ? EarthquakeGroundRadiusIndex : EarthquakeRadiusIndex))
                             effect.RadiusEntry = radius;
                 break;
             default:
