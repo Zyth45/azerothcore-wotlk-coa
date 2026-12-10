@@ -3,15 +3,6 @@
 # Enable/disable the Manastorm gameplay module (requires restart).
 Manastorm.Enable = 0
 
-# Weekly cap for regular endgame-track caches only, per character and shared across modes/tiers.
-# Leveling and normal-track caches (including level 60), first-clear bonus caches,
-# Treasure Keeper caches, currencies, cases, card packs and Greedy Demon rewards are exempt.
-# Uses the core weekly quest reset schedule. Both options are reloadable.
-Manastorm.WeeklyCacheLockout.Enabled = 1
-# Valid range: 0..255; invalid values log an error and fall back to 5.
-# With Enabled = 1, Limit = 0 blocks all regular endgame cache awards.
-Manastorm.WeeklyCacheLockout.Limit = 5
-
 # CoA realm only (CoA.ClassModel = "coa"). Replaces regular caches with Bazaar Tokens.
 # Bonus caches and other reward currencies keep their own delivery rules.
 # Apply both world/character rev_20261103_01_manastorm_coa_token_rewards.sql and
