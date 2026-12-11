@@ -1,7 +1,7 @@
 [worldserver]
 
 # Enable/disable the Manastorm gameplay module (requires restart).
-Manastorm.Enable = 0
+Manastorm.Enable = 1
 
 # CoA realm only (CoA.ClassModel = "coa"). Replaces regular caches with Bazaar Tokens.
 # Bonus caches and other reward currencies keep their own delivery rules.
