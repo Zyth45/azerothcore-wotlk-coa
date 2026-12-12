@@ -9,6 +9,7 @@
 #include "ArenaTeamMgr.h"
 #include "AscensionBattlegroundCatchUp.h"
 #include "AscensionBattlegroundCombat.h"
+#include "AscensionCacheRewards.h"
 #include "AscensionCoATalentState.h"
 #include "AscensionEquippedGearLoot.h"
 #include "AscensionHighRiskMaterials.h"
@@ -2011,6 +2012,41 @@ std::unordered_map<uint32, uint32> const& NativeCustomAttributes()
     return attributes;
 }
 
+struct NativeNotableTable
+{
+    bool loaded = false;
+    std::unordered_map<uint32, uint32> attributes;
+};
+
+NativeNotableTable const& NativeNotableAttributes()
+{
+    static NativeNotableTable const state = []
+    {
+        NativeNotableTable result;
+        ClientDBC table;
+        if (!table.Load(sWorld->GetDataPath() + "dbc/SpellCustomAttr.dbc", 11))
+            return result;
+        result.loaded = true;
+        for (uint32 index = 0; index < table.GetRecordCount(); ++index)
+        {
+            ClientDBC::Record const row = table.GetRecord(index);
+            result.attributes[row.GetUInt32(1)] = row.GetUInt32(4);
+        }
+        return result;
+    }();
+    return state;
+}
+
+bool IsClientNotable(Actor const& actor, uint32 spell)
+{
+    if (auto const found = actor.clientNotable.find(spell); found != actor.clientNotable.end())
+        return found->second;
+    NativeNotableTable const& table = NativeNotableAttributes();
+    Require(table.loaded, "SpellCustomAttr.dbc could not be loaded for native notable check");
+    auto const native = table.attributes.find(spell);
+    return native != table.attributes.end() && (native->second & 0x400) != 0;
+}
+
 std::unordered_map<uint32, uint32> const& NativeCustomAttrRowIds()
 {
     static std::unordered_map<uint32, uint32> const rowIds = []
@@ -2508,8 +2544,7 @@ void ObservePacket(Actor& actor, WorldPacket const& packet)
         actor.clientSpellbookCopies.erase(previous);
         actor.clientSpells.insert(replacement);
         ++actor.clientSpellbookCopies[replacement];
-        auto const notable = actor.clientNotable.find(replacement);
-        if (notable == actor.clientNotable.end() || notable->second)
+        if (IsClientNotable(actor, replacement))
             ++actor.loudSupersedes[replacement];
         if (!isEntry(previous) && !isEntry(replacement) && !flagged(actor.clientSpellHidden, replacement))
             ++actor.chatLines[replacement];
@@ -3199,6 +3234,9 @@ public:
                     player->SpawnCorpseBones();
                 }
                 actor.session->LogoutPlayer(false);
+                actor.clientNotable.clear();
+                actor.clientQuiet.clear();
+                actor.clientNoPlace.clear();
             }
         for (auto& [id, actor] : _actors)
         {
@@ -5277,11 +5315,7 @@ private:
             return hidden == restored ? 1.0 : 0.0;
         }
         if (metric == "spellbook_client_notable")
-        {
-            auto const& notable = _actors.at(step.get<std::string>("actor")).clientNotable;
-            auto const found = notable.find(spell);
-            return found == notable.end() ? -1.0 : double(found->second);
-        }
+            return IsClientNotable(_actors.at(step.get<std::string>("actor")), spell) ? 1.0 : 0.0;
         if (metric == "spellbook_cues_in_last_buy")
             return double(_actors.at(step.get<std::string>("actor")).lastBuyCues);
         if (metric == "spellbook_last_buy_cued")
@@ -7564,7 +7598,7 @@ private:
                 Require(false, "The cache has no reward pool to check against");
             return double(retired);
         }
-        if (metric == "pool_row_count" || metric == "pool_item_present")
+        if (metric == "pool_row_count" || metric == "pool_item_present" || metric == "pool_wieldable_item_count")
         {
             uint32 cache = step.get<uint32>("cache");
             std::string table = step.get<std::string>("table", "prestigious");
@@ -7576,20 +7610,29 @@ private:
                 std::string("SELECT `ItemEntry` FROM `coa_mc_fire_lord_cache_pool`") :
                 "SELECT `RewardItemId` FROM `ascension_" + table + "_cache_reward` WHERE `CacheItemId` = " +
                     std::to_string(cache);
+            auto inventoryType = step.get_optional<uint32>("inventory_type");
             uint32 rows = 0;
+            uint32 wieldable = 0;
             bool present = false;
             if (QueryResult result = WorldDatabase.Query(query.c_str()))
                 do
                 {
                     ++rows;
-                    if (wanted && result->Fetch()[0].Get<uint32>() == wanted)
+                    uint32 const itemId = result->Fetch()[0].Get<uint32>();
+                    if (wanted && itemId == wanted)
                         present = true;
+                    ItemTemplate const* proto = sObjectMgr->GetItemTemplate(itemId);
+                    if (proto && (!inventoryType || proto->InventoryType == *inventoryType) &&
+                        AscensionCacheRewards::CanWield(player, proto))
+                        ++wieldable;
                 } while (result->NextRow());
             else
                 Require(false, "The cache has no reward pool to check against");
             Require(rows > 0, "The cache has an empty reward pool");
             if (metric == "pool_row_count")
                 return double(rows);
+            if (metric == "pool_wieldable_item_count")
+                return double(wieldable);
             Require(wanted != 0, "pool_item_present needs an item to look for");
             return present ? 1.0 : 0.0;
         }
@@ -8576,6 +8619,9 @@ private:
                 Require(_relogSave->m_future.get(), "Relog save transaction failed");
                 _relogSave.reset();
                 actor.session->LogoutPlayer(false);
+                actor.clientNotable.clear();
+                actor.clientQuiet.clear();
+                actor.clientNoPlace.clear();
                 if (auto race = step.get_optional<uint32>("race"))
                 {
                     CharacterCacheEntry const* cached = sCharacterCache->GetCharacterCacheByGuid(actor.guid);

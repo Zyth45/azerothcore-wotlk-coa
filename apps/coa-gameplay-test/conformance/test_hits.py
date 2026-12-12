@@ -1,3 +1,4 @@
+import copy
 from dataclasses import replace
 from fractions import Fraction
 import json
@@ -23,7 +24,7 @@ from hits import (CLOSED, HIT_CHECKS, MAX_SCENARIO_MS, UNMODELLED, HitModel, Mod
                   rolled_values, script_hit_model, rank_hit_effect, hit_measurements,
                   scheduled_casts, self_stack_multiplier, weapon_attacker, weapon_profile, base_mana_steps,
                   taken_by, taken_modifiers, KNOWN_AURA_SPELL_MODIFIERS, SPELL_DAMAGE_MODIFIER,
-                  spell_damage_modifiers)
+                  spell_damage_modifiers, spell_mitigation)
 from custom_attr import CustomAttributes
 from mitigation import (REFERENCE_TARGET, MitigationModel, TargetProfile, armor_reduction, average_resist,
                         expected_mitigation, partial_resist_shares)
@@ -40,6 +41,7 @@ HEADER = Path(__file__).resolve().parents[3] / 'src/server/coa/AscensionSpellPro
 
 TEMPLAR_CLASS_ID = 19
 WITCH_HUNTER_CLASS_ID = 15
+CHRONOMANCER_CLASS_ID = 22
 STAKE_RANK = 681350
 DAMNATION = 520062
 DAMNATION_MAX_RANK = 520217
@@ -1559,7 +1561,7 @@ class WeaponSchoolPercentTests(unittest.TestCase):
 
 @unittest.skipUnless(DBC_DIR.is_dir(), f'client DBC set not found at {DBC_DIR}')
 class UnresistedRankHitTests(unittest.TestCase):
-    DESECRATE_MAX_RANK = 681211
+    WITCHBLIGHT_MAX_RANK = 681220
     SHADOW_SCHOOL_MASK = 32
     RESISTING_DUMMY = TargetProfile(entry=36, level=60, armor=528, resistances={32: 5000})
 
@@ -1569,8 +1571,8 @@ class UnresistedRankHitTests(unittest.TestCase):
                 **({'unresisted_rank_hits': listed} if listed else {})}
 
     def model(self, listed: list[int], target: TargetProfile) -> HitModel:
-        class_file = armed_for(self.class_file(listed), records_of(self.class_file(listed)), self.DESECRATE_MAX_RANK)
-        return rank_hit(class_file, self.DESECRATE_MAX_RANK, reference_caster(class_file), target,
+        class_file = armed_for(self.class_file(listed), records_of(self.class_file(listed)), self.WITCHBLIGHT_MAX_RANK)
+        return rank_hit(class_file, self.WITCHBLIGHT_MAX_RANK, reference_caster(class_file), target,
                         class_file.get('known_auras', [])).model
 
     def test_the_finished_class_files_hold_no_unresisted_rank_hits(self):
@@ -1583,10 +1585,10 @@ class UnresistedRankHitTests(unittest.TestCase):
         self.assertLess(self.model([], REFERENCE_TARGET).mean, resisted.tooltip_mean)
 
     def test_a_listed_rank_hit_ignores_any_measured_resistance(self):
-        listed = self.model([self.DESECRATE_MAX_RANK], self.RESISTING_DUMMY)
-        self.assertEqual(listed.mean, self.model([self.DESECRATE_MAX_RANK], REFERENCE_TARGET).mean)
+        listed = self.model([self.WITCHBLIGHT_MAX_RANK], self.RESISTING_DUMMY)
+        self.assertEqual(listed.mean, self.model([self.WITCHBLIGHT_MAX_RANK], REFERENCE_TARGET).mean)
         self.assertAlmostEqual(listed.mean, listed.tooltip_mean, delta=1.0)
-        self.assertGreater(listed.mean, self.model([], REFERENCE_TARGET).mean + 40)
+        self.assertGreater(listed.mean, self.model([], REFERENCE_TARGET).mean * 1.1)
 
     def test_a_listed_physical_rank_hit_is_refused(self):
         class_file = self.class_file([STAKE_RANK])
@@ -1596,8 +1598,8 @@ class UnresistedRankHitTests(unittest.TestCase):
 
     def test_the_listed_hit_rule_names_the_skipped_resistance(self):
         spell = next(spell for spell in class_spells(DBC_DIR, WITCH_HUNTER_CLASS_ID, HEADER)
-                     if spell.max_rank == self.DESECRATE_MAX_RANK)
-        _, expectations = hit_parts(self.class_file([self.DESECRATE_MAX_RANK]), spell, 10)[0]
+                     if spell.max_rank == self.WITCHBLIGHT_MAX_RANK)
+        _, expectations = hit_parts(self.class_file([self.WITCHBLIGHT_MAX_RANK]), spell, 10)[0]
         self.assertIn('measured target resistance is not subtracted', expectations[0].rule)
         _, unlisted = hit_parts(self.class_file([]), spell, 10)[0]
         self.assertNotIn('resistance is not subtracted', unlisted[0].rule)
@@ -1800,6 +1802,88 @@ class NormalizedValueTest(unittest.TestCase):
         self.assertIn('non-physical', str(raised.exception))
         with self.assertRaises(ValueError):
             self.built('off_hand', normalized_value='yes')
+
+
+@unittest.skipUnless(DBC_DIR.is_dir(), f'client DBC set not found at {DBC_DIR}')
+class ValueOverridesTest(unittest.TestCase):
+    DISCOVERY = 704197
+    DISCOVERY_HIT = 806201
+    ARTIFICERS_WAND = 561357
+    DESCRIPTION_BASE = 1
+    SERVER_BASE = 63
+
+    DISCOVERY_VALUE = 'disc_base'
+    PER_LEVEL_TERM = '+$806201ppl1'
+    BASE_POINT_OVERRIDE = {'spell': 806201, 'effect': 0, 'base_points': 62, 'citation': 'seeded base point'}
+
+    @classmethod
+    def setUpClass(cls):
+        cls.chronomancer = copy.deepcopy(load_class_file(CHRONOMANCER_CLASS_ID))
+        cls.chronomancer['effect_overrides'] = [cls.BASE_POINT_OVERRIDE]
+
+    def setUp(self):
+        patched = mock.patch('tooltip_corrections.corrected_description', side_effect=self.without_per_level_term)
+        patched.start()
+        self.addCleanup(patched.stop)
+
+    def without_per_level_term(self, class_file: dict, records, spell: int) -> str | None:
+        if spell != self.DISCOVERY:
+            return None
+        return records.field('Spell', spell, 'Description[enUS]').replace(self.PER_LEVEL_TERM, '')
+
+    def entry(self, suffix: str, **changes) -> dict:
+        found = next(entry for entry in self.chronomancer['behaviours']
+                     if entry['kind'] == 'script_hit' and entry.get('label_suffix') == suffix)
+        seeded = {'value_overrides': True} if suffix == self.DISCOVERY_VALUE else {}
+        return {key: value for key, value in {**found, **seeded, **changes}.items() if value is not None}
+
+    def built(self, suffix: str, **changes):
+        scenario, [expectation] = behaviour_scenario(self.chronomancer, self.entry(suffix, **changes))
+        return scenario, expectation
+
+    def judged(self, mean: float, hits: int = 40) -> Verdict:
+        scenario, expectation = self.built('disc_base')
+        labels = expectation.model['measurements']
+        values = {**self.chronomancer['reference_stats'], labels['armor']: 528, labels['view_level']: 60,
+                  labels['total']: mean * hits, labels['count']: hits, expectation.model['control_label']: 0,
+                  **{label: 0 for label in labels.values() if label.startswith('target resistance')},
+                  **{known_aura_label(aura): 1 for aura in self.chronomancer['known_auras']}}
+        found = Run(key='seeded', status='ok', message='', values=values, steps=[], max_step_ms=None)
+        base = Verdict(label=expectation.label, status='unmeasured', measured=None, expected=None, low=None,
+                       high=None, explanation='')
+        return judge_hit(base, self.chronomancer, [(scenario, found, expectation)], measured_hit_model)
+
+    def model(self, overrides: bool):
+        return reference_script_hit_model(self.chronomancer, self.DISCOVERY, self.DISCOVERY_HIT, self.DISCOVERY_HIT,
+                                          0, unresisted=True, normalized_value=True, value_overrides=overrides)
+
+    def test_the_points_take_the_class_file_base_point_of_the_value_spell(self):
+        described, overridden = self.model(False), self.model(True)
+        self.assertEqual(overridden.tooltip_mean - described.tooltip_mean, self.SERVER_BASE - self.DESCRIPTION_BASE)
+        self.assertEqual(overridden.mean - described.mean, self.SERVER_BASE - self.DESCRIPTION_BASE)
+        self.assertEqual(overridden.displayed[-1], 'main-hand weapon 2535')
+
+    def test_the_record_carries_the_flag_only_when_set(self):
+        self.assertTrue(self.built('disc_base')[1].model['value_overrides'])
+        self.assertNotIn('value_overrides', self.built('disc_base', value_overrides=None)[1].model)
+        self.assertNotIn('value_overrides', self.built('aw_flat')[1].model)
+
+    def test_seeded_hits_at_the_server_base_pass_and_at_the_description_base_alert(self):
+        self.assertEqual(self.judged(self.model(True).mean).status, 'ok')
+        self.assertEqual(self.judged(self.model(False).mean).status, 'alert')
+
+    def test_the_flag_is_refused_outside_a_normalized_value_hit(self):
+        with self.assertRaisesRegex(ValueError, 'normalized_value hit only'):
+            self.built('disc_base', normalized_value=None)
+
+    def test_the_flag_needs_a_value_spell_with_an_overridden_base_point(self):
+        with self.assertRaises(ValueError):
+            self.built('disc_base', value_overrides='yes')
+        with self.assertRaises(ValueError):
+            self.built('disc_base', value_spell=None)
+        with self.assertRaises(NotModelled) as raised:
+            self.built('aw_flat', value_overrides=True)
+        self.assertIn(f'value_spell {self.ARTIFICERS_WAND} effect 0', str(raised.exception))
 
 
 TORMENTOR_TOP_RANK = 501349
@@ -2132,6 +2216,49 @@ class PlainWeaponAndDawnBladeHitTests(unittest.TestCase):
             with self.subTest(spell=bad), self.assertRaises(Unmodelled):
                 reference_hit_model(self.witch_hunter(plain_weapon_hits=[bad]), bad)
 
+    def test_dawn_blade_honors_no_partial_resists_attribute(self):
+        resisting = TargetProfile(entry=36, level=60, armor=528, resistances={2: 5000, 4: 5000})
+        witch_hunter = load_class_file(WITCH_HUNTER_CLASS_ID)
+        records = records_of(witch_hunter)
+        armed = armed_for(witch_hunter, records, self.DAWN_BLADE)
+        caster = reference_caster(armed)
+        known = armed.get('known_auras', [])
+        reference = rank_hit(armed, self.DAWN_BLADE, caster, REFERENCE_TARGET, known).model
+        resisted = rank_hit(armed, self.DAWN_BLADE, caster, resisting, known).model
+        self.assertEqual((resisted.mean, resisted.sigma), (reference.mean, reference.sigma))
+        self.assertAlmostEqual(resisted.mean, resisted.tooltip_mean, delta=1.0)
+        self.assertEqual(spell_mitigation(records, self.DAWN_BLADE, 0, 'school', resisting, witch_hunter['level']),
+                         MitigationModel(mean=1.0, variance=0.0, resist_shares=(1.0,) + (0.0,) * 10))
+
+
+@unittest.skipUnless(DBC_DIR.is_dir(), f'client DBC set not found at {DBC_DIR}')
+class ReferenceBonusHealingHitTest(unittest.TestCase):
+    REVERSE_WOUND = 801303
+    REVERSE_WOUND_RANK = 572628
+    HEALING_POWER = 'healing_power 2'
+
+    @classmethod
+    def setUpClass(cls):
+        cls.chronomancer = load_class_file(22)
+        cls.spell = ClassSpell(cls.REVERSE_WOUND, 'Reverse Wound', (cls.REVERSE_WOUND_RANK,), cls.REVERSE_WOUND_RANK,
+                               0, False)
+
+    def part(self, class_file: dict):
+        return hit_parts(class_file, self.spell, 2)[0]
+
+    def test_a_bh_heal_with_the_reference_healing_power_is_modelled_and_read(self):
+        self.assertIn(self.HEALING_POWER, self.chronomancer['reference_stats'])
+        scenario, expectations = self.part(self.chronomancer)
+        self.assertEqual(expectations[0].check, 'hit_mean')
+        reads = [step for step in scenario['steps'] if step.get('metric') == 'healing_power']
+        self.assertEqual([(step['label'], step['school']) for step in reads], [(self.HEALING_POWER, 2)])
+
+    def test_without_the_reference_healing_power_the_bh_heal_is_unmodelled(self):
+        stats = {key: value for key, value in self.chronomancer['reference_stats'].items()
+                 if key != self.HEALING_POWER}
+        scenario, expectations = self.part({**self.chronomancer, 'reference_stats': stats})
+        self.assertEqual(expectations[0].check, 'unmodelled')
+        self.assertFalse([step for step in scenario['steps'] if step.get('metric') == 'healing_power'])
 
 
 class UntokenedWeaponFlatTests(unittest.TestCase):

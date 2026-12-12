@@ -735,7 +735,9 @@ keeps items of that exact quality; optional `below_armor_class` (2 leather, 3 ma
 leather or mail body armor of a lower armor class, cloaks excluded; optional `unwearable: true` keeps only armor
 and weapons whose skill the player lacks), `pool_variant_count`, `pool_retired_item_count`, `pool_row_count`,
 `pool_item_present` (needs `item`; `table` `fire_lord` with `cache` 2400040 reads Cache of the Fire Lord's
-pool across every raid difficulty), and `cache_token_count`, `cache_token_stage`, `cache_token_present`
+pool across every raid difficulty), `pool_wieldable_item_count` (needs `cache`; counts the pool rows the
+player could be paid, by the same usable-item check the Prestigious Cache applies, optionally only those of one
+`inventory_type`, such as 22 for off-hand weapons), and `cache_token_count`, `cache_token_stage`, `cache_token_present`
 (need `cache`, the last also `item`), which read the token table the realm loads and answer how many
 tier tokens a cache may pay, the highest tier among them, and whether one named token is among them.
 Boolean metrics use 0/1. Spell/aura metrics require `spell`; `item_count` requires `item`, or `items` to sum the
@@ -1115,9 +1117,10 @@ another worker is still running when the marker returns can remain uncommitted.
 button, or zero if it holds no spell.
 
 `spellbook_loud_supersedes_for` requires `spell` and counts the `SMSG_SUPERCEDED_SPELL` notices that swapped that spell in
-while the client still held it notable, the bit of its `SpellCustomAttr` row the "New Spell Learned" toast tests: no row
-pushed yet, or the last one pushed carrying the bit. `spellbook_client_notable` reports the last pushed row's bit for
-`spell`: 1, 0, or -1 when none was pushed.
+while the client still held it notable (bit `0x400` of field 4 in `SpellCustomAttr`, which the "New Spell Learned"
+toast tests): reading either the last pushed `SMSG_PATCH_SPELL_CUSTOM_ATTR` row for `spell` or, when none was pushed
+yet, `SpellCustomAttr.dbc` itself (matching `Extensions.dll`). `spellbook_client_notable` reports `1` or `0` from the
+same state. `relog` clears pushed `SpellCustomAttr` overrides.
 `client_chat_lines_for` requires `spell` and counts the spell notices for it that the client prints to chat, following
 Extensions.dll. A learned notice (299) is silent while the spell's last `SpellCustomAttr` row carries the quiet-learn
 bit (0x40000 of the fourth attribute dword). A learned or superseded notice (300) is silent while a spell in it, or its

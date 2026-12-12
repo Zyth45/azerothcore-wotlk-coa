@@ -6235,6 +6235,13 @@ class CastStateSpec:
     control_spell: int
     blocked_result: int | None
     kept: bool = False
+    learn: tuple[int, ...] = ()
+
+
+def cast_state_learn_steps(spec: CastStateSpec) -> tuple[list[dict], str]:
+    steps = [{'action': 'learn', 'actor': CASTER, 'spell': spell} for spell in spec.learn]
+    contract = f' Precondition spells {list(spec.learn)} are learned first.' if spec.learn else ''
+    return steps, contract
 
 
 ALLOW_WHILE_STEALTHED_ATTRIBUTE_EX = 0x20
@@ -6279,8 +6286,9 @@ def cast_state_kept_scenario(class_file: dict, spec: CastStateSpec, records: Rec
                          f'{own}, so the state would read present without being kept')
     labels = {moment: cast_state_label(spec.spell, moment)
               for moment in ('control', 'control_state', 'allowed', 'kept')}
+    learns, learn_contract = cast_state_learn_steps(spec)
     state = {'action': 'set_aura', 'actor': CASTER, 'spell': spec.state_aura, 'stacks': 1}
-    steps = (base_steps(class_file)
+    steps = (base_steps(class_file) + learns
              + [{'action': 'learn', 'actor': CASTER, 'spell': spec.spell},
                 {'action': 'learn', 'actor': CASTER, 'spell': spec.control_spell}, state]
              + self_cast_attempt(spec.control_spell, facts_of(records, spec.control_spell), labels['control'])
@@ -6297,7 +6305,7 @@ def cast_state_kept_scenario(class_file: dict, spec: CastStateSpec, records: Rec
                     f'({NO_CAST_FAILURE}) and remove {spec.state_aura} (Spell::prepare removes the '
                     f'AURA_INTERRUPT_FLAG_CAST auras of a spell that breaks stealth); {spec.state_aura} is set '
                     f'again, then {spec.spell} is cast on the caster and must go through and leave {spec.state_aura} '
-                    f'present, proving the "{spec.quote}" clause as a cast that keeps the state.',
+                    f'present, proving the "{spec.quote}" clause as a cast that keeps the state.' + learn_contract,
         'players': [player_fixture(class_file)],
         'steps': steps}
     model = {'kind': 'cast_state', 'quote': entry.quote, 'kept': True}
@@ -6316,7 +6324,8 @@ def cast_state_scenario(class_file: dict, spec: CastStateSpec) -> tuple[dict, li
     control_label = cast_state_label(spec.spell, 'control')
     state_label = cast_state_label(spec.spell, 'state')
     allowed_label = cast_state_label(spec.spell, 'allowed')
-    steps = (base_steps(class_file)
+    learns, learn_contract = cast_state_learn_steps(spec)
+    steps = (base_steps(class_file) + learns
              + [{'action': 'learn', 'actor': CASTER, 'spell': spec.spell},
                 {'action': 'learn', 'actor': CASTER, 'spell': spec.control_spell},
                 {'action': 'set_aura', 'actor': CASTER, 'caster': TARGET, 'spell': spec.state_aura, 'stacks': 1}]
@@ -6329,7 +6338,7 @@ def cast_state_scenario(class_file: dict, spec: CastStateSpec) -> tuple[dict, li
         'contract': f'The dummy applies {spec.state_aura} to the caster; the control spell {spec.control_spell} is '
                     f'attempted on the caster and must be refused with code {spec.blocked_result}, '
                     f'{spec.state_aura} must still be present, then {spec.spell} is attempted on the caster and '
-                    f'must go through ({NO_CAST_FAILURE}), proving the "{spec.quote}" clause.',
+                    f'must go through ({NO_CAST_FAILURE}), proving the "{spec.quote}" clause.' + learn_contract,
         'players': [player_fixture(class_file)],
         'creatures': [creature_fixture(class_file)],
         'steps': steps}
@@ -6354,8 +6363,18 @@ def cast_state_spec(entry: dict) -> CastStateSpec:
     if not isinstance(kept, bool) or kept == ('blocked_result' in entry):
         raise ValueError(f'{entry["spell"]} cast_state takes a blocked_result for a refused control, or kept: true '
                          f'for a control that removes the state, never both')
+    raw_learn = entry.get('learn')
+    if raw_learn is None:
+        learn = ()
+    else:
+        if (not isinstance(raw_learn, list) or not raw_learn
+                or any(type(spell) is not int or spell <= 0 for spell in raw_learn)
+                or len(set(raw_learn)) != len(raw_learn)):
+            raise ValueError(f'{entry["spell"]} cast_state learn must be a non-empty list of distinct positive spell '
+                             f'ids, not {raw_learn!r}')
+        learn = tuple(raw_learn)
     return CastStateSpec(entry['spell'], entry['name'], entry['quote'], entry['state_aura'], entry['control_spell'],
-                         entry.get('blocked_result'), kept)
+                         entry.get('blocked_result'), kept, learn)
 
 
 SPELL_FAILED_CASTER_AURASTATE = 22
@@ -9344,6 +9363,7 @@ class TakenHitSpec:
     count_total: tuple[str, ...] = ()
     rising: tuple[str, ...] = ()
     equal: tuple[tuple[str, str], ...] = ()
+    ratio_band_points: float | None = None
     striker_distance: float | None = None
 
 
@@ -9607,6 +9627,8 @@ def taken_hit_validate(spec: TakenHitSpec):
         raise ValueError(f'{spec.spell} taken_hit arms are identical; the contrast would measure nothing')
     if spec.judge == 'damage_ratio' and names != list(HIT_RATIO_ARMS):
         raise ValueError(f'{spec.spell} taken_hit damage_ratio compares exactly the arms {HIT_RATIO_ARMS}')
+    if spec.ratio_band_points is not None and spec.judge != 'damage_ratio':
+        raise ValueError(f'{spec.spell} taken_hit ratio_band_points narrows the band of a damage_ratio judge only')
     if spec.critical and (spec.judge != 'damage_ratio' or spec.health_loss):
         raise ValueError(f'{spec.spell} taken_hit reads critical strikes for a damage_ratio judge of the damage logs '
                          f'only')
@@ -9824,6 +9846,8 @@ def taken_hit_scenario(class_file: dict, spec: TakenHitSpec) -> tuple[dict, list
                  'expected_bonus': (spec.expected - 1) * 100, 'trials': spec.trials, 'trial_limit': spec.trials,
                  'minimum_hits': max(1, int(spec.trials * TAKEN_HIT_MINIMUM_SHARE)), 'metric': 'spell_damage_total',
                  'quote': entry.quote}
+        if spec.ratio_band_points is not None:
+            model['band_points'] = spec.ratio_band_points
         if spec.health_loss:
             model['health_set'] = spec.caster_health_pct * (spec.caster_max_health or FIXTURE_MAX_HEALTH) // 100
             model['health_reads'] = {arm.name: [taken_hit_mark(spec, arm.name, trial, 'health')
@@ -10004,7 +10028,17 @@ def taken_hit_spec(entry: dict) -> TakenHitSpec:
                         tuple(str(name) for name in entry.get('count_total', ())),
                         tuple(str(name) for name in entry.get('rising', ())),
                         tuple((str(a), str(b)) for a, b in entry.get('equal', ())),
-                        taken_hit_striker_distance(entry))
+                        taken_ratio_band_points(entry), taken_hit_striker_distance(entry))
+
+
+def taken_ratio_band_points(entry: dict) -> float | None:
+    points = entry.get('ratio_band_points')
+    if points is None:
+        return None
+    if type(points) not in (int, float) or not 0 < points < POINT_BAND:
+        raise ValueError(f'{entry["spell"]} taken_hit ratio_band_points {points!r} is a number of points above 0 and '
+                         f'below the {POINT_BAND:g}-point band it narrows')
+    return float(points)
 
 
 THREAT_REDIRECT_SWINGS = 3
@@ -10159,6 +10193,7 @@ class ScriptHitSpec:
     creature_cast: bool = False
     setup_casts: tuple[tuple[int, str], ...] = ()
     creature_weapon: script_hit_creature.CreatureWeaponEntry | None = None
+    value_overrides: bool = False
 
 
 def script_hit_label(spec: ScriptHitSpec) -> str:
@@ -10198,6 +10233,9 @@ def script_hit_validate(spec: ScriptHitSpec):
         raise ValueError(f'{spec.spell} script_hit multiplier {spec.multiplier} is not a positive factor')
     if spec.effective_school and not spec.normalized_value:
         raise ValueError(f'{spec.spell} script_hit effective_school is a part of normalized_value')
+    if spec.value_overrides and (spec.value_spell is None or not spec.normalized_value):
+        raise ValueError(f'{spec.spell} script_hit value_overrides reads the points of a value_spell, for a '
+                         f'normalized_value hit only: the rolled values of any other hit read the raw base points')
     if spec.normalized_percent and not spec.weapon_only:
         raise ValueError(f'{spec.spell} script_hit normalized_percent is a part of weapon_only')
     if spec.hand is not None and (spec.hand not in SCRIPT_HIT_STATED_HANDS or not spec.normalized_percent):
@@ -10359,7 +10397,8 @@ def script_hit_scenario(class_file: dict, spec: ScriptHitSpec) -> tuple[dict, li
                                            spec.effective_school, spec.normalized_percent, spec.value_rolls,
                                            spec.level_points, () if spec.caster_entry else spec.model_auras,
                                            hand=spec.hand, known_auras=not spec.creature_cast,
-                                           creature=spec.creature_weapon.weapon if spec.creature_weapon else None)
+                                           creature=spec.creature_weapon.weapon if spec.creature_weapon else None,
+                                           value_overrides=spec.value_overrides)
     except Unmodelled as error:
         raise NotModelled(f'{spec.spell} script_hit {spec.hit_spell}: {error.reason}') from error
     label = script_hit_label(spec)
@@ -10517,6 +10556,8 @@ def script_hit_scenario(class_file: dict, spec: ScriptHitSpec) -> tuple[dict, li
         record['weapon_only'] = True
     if spec.normalized_value:
         record['normalized_value'] = True
+    if spec.value_overrides:
+        record['value_overrides'] = True
     if spec.effective_school:
         record['effective_school'] = True
     if spec.normalized_percent:
@@ -10541,7 +10582,7 @@ def script_hit_scenario(class_file: dict, spec: ScriptHitSpec) -> tuple[dict, li
 
 def script_hit_spec(entry: dict) -> ScriptHitSpec:
     for flag in ('weapon_only', 'normalized_value', 'effective_school', 'normalized_percent', 'value_rolls',
-                 'level_points', 'creature_cast'):
+                 'level_points', 'creature_cast', 'value_overrides'):
         if type(entry.get(flag, False)) is not bool:
             raise ValueError(f'{entry["spell"]} script_hit {flag} is a boolean, not {entry[flag]!r}')
     return ScriptHitSpec(entry['spell'], entry['name'], entry['quote'], entry['hit_spell'], entry['trials'],
@@ -10576,7 +10617,7 @@ def script_hit_spec(entry: dict) -> ScriptHitSpec:
                          script_hit_trial_position(entry),
                          entry.get('level_points', False) is True, entry.get('hand'), entry.get('target_entry'),
                          entry.get('creature_cast', False) is True, script_hit_creature.setup_casts(entry),
-                         script_hit_creature.parse(entry))
+                         script_hit_creature.parse(entry), entry.get('value_overrides', False) is True)
 
 
 def script_hit_trial_position(entry: dict) -> tuple[int, float, float, float, float] | None:
