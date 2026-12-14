@@ -15,6 +15,7 @@
 #include "AscensionRemovedSpellActionBars.h"
 #include "AscensionRulesets.h"
 #include "AscensionStarcaller.h"
+#include "AscensionStarcallerData.h"
 #include "AscensionItemScaling.h"
 #include "AscensionPyromancer.h"
 #include "AscensionCultist.h"
@@ -452,6 +453,7 @@ constexpr std::array<std::pair<uint32, uint32>, 1> REAPER_ONE_SOUL_CONSUMERS =
 constexpr std::size_t APPEARANCE_CATEGORY_COUNT = 69;
 constexpr uint32 APPEARANCE_CATEGORY_AMMUNITION = 32;
 constexpr uint32 APPEARANCE_CATEGORY_ITEM_SET = 55;
+constexpr uint32 ITEM_SET_ROSETHORN_RITES_OF_THE_HEXFLAME_COVEN = 61212;
 constexpr uint32 APPEARANCE_CATEGORY_SHADOWHOUND = 68;
 constexpr uint32 APPEARANCE_CATEGORY_NECROMANCER_LICH_FORM = 67;
 constexpr uint32 APPEARANCE_CATEGORY_AQUATIC_FORM = 20;
@@ -1314,7 +1316,7 @@ public:
         return GetProgressionTables().replacementOriginalRoots.contains(sSpellMgr->GetFirstSpellInChain(spellId));
     }
 
-    uint32 SynchronizeTalentReplacements(Player* player)
+    uint32 SynchronizeTalentReplacements(Player* player, bool* sentActionButtons = nullptr)
     {
         if (!IsAscensionCustomClass(player))
             return 0;
@@ -1473,7 +1475,11 @@ public:
             }
         }
         if (barChanged)
+        {
+            if (sentActionButtons && !player->IsActionButtonsBatchActive())
+                *sentActionButtons = true;
             player->SendInitialActionButtons();
+        }
         return learned;
     }
 
@@ -1843,23 +1849,13 @@ public:
     RepairStarterKit(player, false);
     QueueCharacterAdvancementState(player);
 
-    CharacterDatabasePreparedStatement* actionsStmt =
-        CharacterDatabase.GetPreparedStatement(CHAR_SEL_CHARACTER_ACTIONS_SPEC);
-    actionsStmt->SetData(0, player->GetGUID().GetRawValue());
-    actionsStmt->SetData(1, player->GetActiveSpec());
-
-    WorldSession* session = player->GetSession();
-    uint32 const slot = ActiveSlot(player);
-    session->GetQueryProcessor().AddCallback(CharacterDatabase.AsyncQuery(actionsStmt)
-        .WithPreparedCallback([this, session, slot](PreparedQueryResult result)
-        {
-            if (Player* owner = session->GetPlayer(); owner && ActiveSlot(owner) == slot)
-            {
-                owner->LoadActions(result, false);
-                SynchronizeTalentReplacements(owner);
-                owner->SendInitialActionButtons();
-            }
-        }));
+    if (player->RestoreDeferredActionButtons(false))
+    {
+      bool sentActionButtons = false;
+      SynchronizeTalentReplacements(player, &sentActionButtons);
+      if (!sentActionButtons)
+        player->SendInitialActionButtons();
+    }
   }
 
   void PrepareTaughtAbilitiesBeforeMap(Player* player)
@@ -2308,6 +2304,7 @@ public:
       return 0;
 
     StorePurchasedRanks(player);
+    Player::ActionButtonsBatchScope actionBarBatch(player);
     ProgressionBatchScope batch(*this, player, true);
     uint32 removed = 0;
     for (AscensionCompatData::CoATalentEntry const* entry : cls->paidTalents)
@@ -2596,6 +2593,10 @@ public:
 
     bool const activeSpecMissing = !activeSpecialization;
     DeferredSwitchCompletion deferredCompletion;
+    std::optional<Player::ActionButtonsBatchScope> actionBarBatch;
+    if (switching && activeSpecialization &&
+        SpecializationSwitchRefusal(player, activeSpecialization, targetSpec).empty())
+      actionBarBatch.emplace(player);
     ProgressionBatchScope batch(*this, player, true);
     if (std::string reason;
         switching && !SwitchSpecialization(player, targetSpec, &reason, false, !callerPlacesBar,
@@ -2891,10 +2892,14 @@ public:
     for (uint8 button = 0; button < MAX_ACTION_BUTTONS; ++button)
     {
       ActionButton const* action = player->GetActionButton(button);
-      if (!action || action->GetType() != ACTION_BUTTON_SPELL || !spells.contains(action->GetAction()))
+      if (!action || action->GetType() != ACTION_BUTTON_SPELL)
         continue;
 
-      bar.emplace_back(button, action->GetAction());
+      uint32 const saved = player->GetSavedActionButtonSpell(action->GetAction());
+      if (!spells.contains(action->GetAction()) && !spells.contains(saved))
+        continue;
+
+      bar.emplace_back(button, saved);
       player->removeActionButton(button);
     }
     StoreBar(player, specializationId, bar);
@@ -2904,9 +2909,14 @@ public:
   {
     uint32 const source = player->FindPlayerSettings(BarSetting(player, specializationId))
         ? specializationId : previousSpecialization;
-    for (auto const& [button, spell] : StoredBar(player, source))
+    for (auto const& [button, storedSpell] : StoredBar(player, source))
+    {
+      uint32 spell = storedSpell;
+      sScriptMgr->OnPlayerNormalizeActionButtonSpell(player, spell, true);
+      spell = player->ResolveActiveActionButtonSpell(spell);
       if (player->HasSpell(spell) && !player->GetActionButton(button))
         player->addActionButton(button, spell, ACTION_BUTTON_SPELL);
+    }
 
     player->SendInitialActionButtons();
   }
@@ -3117,6 +3127,9 @@ public:
     if (Pet* pet = player->GetPet())
       player->RemovePet(pet, PET_SAVE_NOT_IN_SLOT);
 
+    Player::ActionButtonsBatchScope actionBarBatch(player);
+    player->ClearDeferredActionButtons(true);
+
     std::unordered_set<uint32> visitedSpellIds;
     uint32 removed = 0;
     std::set<uint32> barSpellsBefore;
@@ -3126,7 +3139,6 @@ public:
         for (uint32 spellId : entry->SpellIds)
           if (spellId && player->HasSpell(spellId))
             talentSpells.insert(spellId);
-      player->SendActionButtons(2);
       if (rememberBar)
         RememberBarButtons(player, previousSpecialization, talentSpells);
       barSpellsBefore = AscensionRemovedSpellActionBars::Capture(player);
@@ -3192,10 +3204,15 @@ public:
                 break;
         }
         for (uint8 button = 0; button < MAX_ACTION_BUTTONS; ++button)
+        {
             if (ActionButton const* action = player->GetActionButton(button))
                 slot.Actions.emplace_back(button, action->GetType() == ACTION_BUTTON_SPELL ?
                     player->GetSavedActionButtonSpell(action->GetAction()) | (uint32(ACTION_BUTTON_SPELL) << 24) :
                     action->packedData);
+            else if (player->IsActionButtonFinalizationDeferred())
+                if (uint32 const deferred = player->GetDeferredActionButtonPacked(button))
+                    slot.Actions.emplace_back(button, deferred);
+        }
         return slot;
     }
 
@@ -3287,31 +3304,34 @@ public:
 
         uint32 const previousIndex = ActiveSlot(player);
         auto const previous = LiveSlot(player, GetActiveSpecialization(player));
-        UpdateEntriesRefusal refusal;
-        if (!ApplyKnownEntriesUpload(player, target.Entries, refusal, target.SpecId))
         {
-            error = refusal.Detail;
-            return false;
-        }
-
-        StoreSlot(player, previousIndex, previous);
-        player->SendActionButtons(2);
-        for (uint8 button = 0; button < MAX_ACTION_BUTTONS; ++button)
-            player->removeActionButton(button);
-        for (auto const& [button, action] : target.Actions)
-        {
-            uint8 const type = uint8(ACTION_BUTTON_TYPE(action));
-            uint32 spell = ACTION_BUTTON_ACTION(action);
-            if (type == ACTION_BUTTON_SPELL)
+            Player::ActionButtonsBatchScope actionBarBatch(player);
+            UpdateEntriesRefusal refusal;
+            if (!ApplyKnownEntriesUpload(player, target.Entries, refusal, target.SpecId))
             {
-                sScriptMgr->OnPlayerNormalizeActionButtonSpell(player, spell, true);
-                spell = player->GetTemporarySpellReplacement(spell);
+                error = refusal.Detail;
+                return false;
             }
-            player->addActionButton(uint8(button), spell, type);
+
+            StoreSlot(player, previousIndex, previous);
+            player->ClearDeferredActionButtons(true);
+            for (uint8 button = 0; button < MAX_ACTION_BUTTONS; ++button)
+                player->removeActionButton(button);
+            for (auto const& [button, action] : target.Actions)
+            {
+                uint8 const type = uint8(ACTION_BUTTON_TYPE(action));
+                uint32 spell = ACTION_BUTTON_ACTION(action);
+                if (type == ACTION_BUTTON_SPELL)
+                {
+                    sScriptMgr->OnPlayerNormalizeActionButtonSpell(player, spell, true);
+                    spell = player->ResolveActiveActionButtonSpell(spell);
+                }
+                player->addActionButton(uint8(button), spell, type);
+            }
+            SynchronizeTalentReplacements(player);
+            player->UpdatePlayerSetting("core.ascension_slot.active", 0, index);
+            player->SaveToDB(false, false);
         }
-        player->UpdatePlayerSetting("core.ascension_slot.active", 0, index);
-        player->SaveToDB(false, false);
-        player->SendActionButtons(1);
         SendCharacterAdvancementState(player);
         return true;
     }
@@ -4691,6 +4711,7 @@ public:
     _sentItemRows.erase(guid);
     _sentItemSpellRows.erase(guid);
     _onDemandItemRows.erase(guid);
+    _starcallerCostMana.erase(guid);
     _fallbackTimers[guid] = DISPLAY_PATCH_FALLBACK_DELAY_MS;
     std::lock_guard entries(_swapEntryMutex);
     _sentSwapEntries.erase(guid);
@@ -4705,6 +4726,7 @@ public:
       std::lock_guard lock(_mutex);
       _sentItemRows.erase(guid);
       _sentItemSpellRows.erase(guid);
+      _starcallerCostMana.erase(guid);
       _fallbackTimers.erase(guid);
       if (auto node = _onDemandItemRows.extract(guid))
         onDemand = node.mapped();
@@ -4773,6 +4795,33 @@ public:
         if (hidden)
             row->Values[SPELL_ATTRIBUTES_FIELD] |= SPELL_ATTR0_DO_NOT_DISPLAY;
         SendSpellRow(player, *row);
+    }
+
+    void SendStarcallerCostRows(Player* player, uint32 maxMana, uint32 spellId)
+    {
+        if (!ReceivesPatchRows(player) || !player->IsInWorld() ||
+            player->GetSession()->GetAscensionPatchStreamGuid() != player->GetGUID().GetCounter())
+            return;
+
+        std::vector<uint32> learned;
+        for (StarcallerCost const& cost : StarcallerCosts)
+            if ((!spellId || cost.spell == spellId) && player->HasSpell(cost.spell))
+                learned.push_back(cost.spell);
+        if (learned.empty())
+            return;
+
+        if (!spellId)
+        {
+            std::lock_guard lock(_mutex);
+            uint32& sent = _starcallerCostMana[player->GetGUID().GetCounter()];
+            if (sent == maxMana)
+                return;
+            sent = maxMana;
+        }
+
+        for (uint32 learnedSpell : learned)
+            if (std::optional<SpellPatchRow> const row = ClientSpellRow(player, learnedSpell))
+                SendSpellRow(player, *row, maxMana);
     }
 
     void SendSwapPlacementRow(Player* player, uint32 spellId, bool hold)
@@ -4876,6 +4925,7 @@ public:
       player->GetSession()->SetAscensionPatchStreamGuid(guid);
       _sentItemRows.erase(guid);
       _sentItemSpellRows.erase(guid);
+      _starcallerCostMana.erase(guid);
       _fallbackTimers.erase(guid);
     }
     WorldSession* session = player->GetSession();
@@ -4925,6 +4975,7 @@ public:
         bytes += SendSpellRow(player, active);
         ++sentSpells;
       }
+    SendStarcallerCostRows(player, player->GetMaxPower(POWER_MANA), 0);
 
     for (SuperTrackPatchRow const &row : rows.SuperTracks)
       bytes += SendSuperTrackRow(player, row);
@@ -5134,6 +5185,7 @@ private:
       680220, 680586, 680587, 680588, 680589,
       801978, 804463, 804464, 804465, 804466, 804467, 804468, 804469};
   static constexpr uint32 SPELL_LEVEL_FIELD = 39;
+  static constexpr uint32 SPELL_MANA_COST_FIELD = 42;
   static constexpr uint32 SPELL_RANGE_INDEX_FIELD = 46;
   static constexpr uint32 SPELL_VISUAL_FIELD = 131;
   static constexpr uint32 VAULT_CLIENT_SPELL = 500085;
@@ -5707,10 +5759,18 @@ private:
   }
 
   std::size_t SendSpellRow(Player *player, SpellPatchRow const &row) const {
+    return SendSpellRow(player, row, player->GetMaxPower(POWER_MANA));
+  }
+
+  std::size_t SendSpellRow(Player *player, SpellPatchRow const &row, uint32 maxMana) const {
     WorldPacket packet(SMSG_PATCH_SPELL,
                        row.Values.size() * sizeof(uint32) + 1024);
     for (uint32 value : row.Values)
       packet << value;
+    for (StarcallerCost const& cost : StarcallerCosts)
+      if (cost.spell == row.Values[0])
+        packet.put<uint32>(SPELL_WIRE_SLOT(SPELL_MANA_COST_FIELD) * sizeof(uint32),
+                           CalculatePct(maxMana, cost.percent));
     for (std::string const &text : row.Strings)
       AppendSizedString(packet, text);
     return SendRowPacket(player, packet);
@@ -6739,6 +6799,7 @@ private:
   std::unordered_map<uint32, std::unordered_set<uint32>> _sentItemSpellRows;
   std::unordered_map<uint32, PatchRowTally> _onDemandItemRows;
   std::unordered_map<uint32, uint32> _fallbackTimers;
+  std::unordered_map<uint32, uint32> _starcallerCostMana;
 
   std::mutex _cacheMutex;
   bool _rowsPrepared = false;
@@ -6912,6 +6973,7 @@ public:
     _serverPetAppearancePatches.clear();
     _illusionAppearancePatches.clear();
     _itemSetCollisionPatches.clear();
+    _setPieceCategoryPatches.clear();
     _incarnationCategories.clear();
     _petCategories.clear();
     _petTokens.clear();
@@ -7032,6 +7094,18 @@ public:
         if (itemId)
           items.push_back(itemId);
       }
+    }
+    for (std::array<uint32, 17> patch : itemSetCollisionCandidates)
+    {
+      ItemTemplate const* item = sObjectMgr->GetItemTemplate(patch[8]);
+      if (!item || item->ItemSet != ITEM_SET_ROSETHORN_RITES_OF_THE_HEXFLAME_COVEN)
+        continue;
+      uint32 const category = AscensionItemAppearanceAliases::CategoryFromInventoryType(item->InventoryType);
+      if (!category || category == patch[5])
+        continue;
+      patch[5] = category;
+      _appearances[patch[0]].PrimaryCategory = category;
+      _setPieceCategoryPatches.push_back(patch);
     }
     for (auto& patch : illusionCandidates)
       if (_itemSetItems.contains(patch[8]))
@@ -7191,6 +7265,7 @@ public:
     SendWoodworkingAppearanceCatalog(player);
     SendAppearancePatches(player, _illusionAppearancePatches, "APPEARANCE_DISPLAY_TYPE_ITEM_ENCHANT");
     SendAppearancePatches(player, _itemSetCollisionPatches, "APPEARANCE_DISPLAY_TYPE_ITEM");
+    SendAppearancePatches(player, _setPieceCategoryPatches, "APPEARANCE_DISPLAY_TYPE_ITEM");
 
     std::shared_ptr<PlayerCollectionState> state = TakeLoginState(player);
     if (!state)
@@ -7597,10 +7672,15 @@ public:
     void QueueOwnedCompanionSpells(Player* player, PlayerCollectionState& state) const
     {
         state.PendingCompanionSpells = GetMissingOwnedCompanionSpells(player, state);
+        state.NextCompanionSpell = 0;
         state.CompanionSpellTimer = 5000;
         if (!state.PendingCompanionSpells.empty())
+        {
+            if (player->HasDeferredActionButtons())
+                player->SetDeferActionButtonFinalization(true);
             LOG_INFO("coa", "Queued {} owned mount/companion spells for {} (4 per 200 ms)",
                 state.PendingCompanionSpells.size(), player->GetName());
+        }
     }
 
     void ProcessPendingCompanionSpells(Player* player, uint32 diff)
@@ -7618,19 +7698,27 @@ public:
         state->CompanionSpellTimer = COMPANION_SPELL_BATCH_INTERVAL_MS;
         std::size_t const end = std::min(state->NextCompanionSpell + COMPANION_SPELLS_PER_BATCH,
             state->PendingCompanionSpells.size());
+        bool learnedAny = false;
         while (state->NextCompanionSpell < end)
         {
             uint32 const spellId = state->PendingCompanionSpells[state->NextCompanionSpell++];
             if (!player->HasSpell(spellId))
+            {
                 player->learnSpell(spellId, false);
+                if (player->HasSpell(spellId))
+                    learnedAny = true;
+            }
         }
-
-        if (state->NextCompanionSpell == state->PendingCompanionSpells.size())
+        bool const completed = state->NextCompanionSpell >= state->PendingCompanionSpells.size();
+        if (completed)
         {
+            player->SetDeferActionButtonFinalization(false);
             LOG_INFO("coa", "Completed owned mount/companion spell synchronization for {}", player->GetName());
             state->PendingCompanionSpells.clear();
             state->NextCompanionSpell = 0;
         }
+        if ((learnedAny || completed) && player->RestoreDeferredActionButtons(completed))
+            player->SendInitialActionButtons();
     }
 
     void OnCarriedItemObtained(Player* player, uint32 itemId)
@@ -9792,6 +9880,7 @@ private:
   std::vector<std::array<uint32, 17>> _serverPetAppearancePatches;
     std::vector<std::array<uint32, 17>> _illusionAppearancePatches;
     std::vector<std::array<uint32, 17>> _itemSetCollisionPatches;
+    std::vector<std::array<uint32, 17>> _setPieceCategoryPatches;
     std::vector<std::array<uint32, 3>> _woodworkingItemAppearancePatches;
     std::mutex _woodworkingRowMutex;
     std::unordered_map<uint32, std::unordered_set<uint32>> _sentWoodworkingItems;
@@ -12717,6 +12806,16 @@ uint32 GetAscensionActiveSpecialization(Player const* player)
     return const_cast<Player*>(player)->GetPlayerSetting(ASCENSION_ACTIVE_SPEC_SETTING, 0).value;
 }
 
+void AscensionStarcaller::SendClientCosts(Player* player, uint32 maxMana)
+{
+    AscensionDisplayPatchService::Instance().SendStarcallerCostRows(player, maxMana, 0);
+}
+
+void AscensionStarcaller::SendClientCost(Player* player, uint32 spellId)
+{
+    AscensionDisplayPatchService::Instance().SendStarcallerCostRows(player, player->GetMaxPower(POWER_MANA), spellId);
+}
+
 uint32 AscensionWitchHunter::GetShadowhoundDisplay(Player* player)
 {
     return AscensionCollectionService::Instance().GetShadowhoundDisplay(player);
@@ -12762,6 +12861,7 @@ uint32 ForgetAscensionClassTalents(Player* player)
     if (!cls)
         return 0;
 
+    Player::ActionButtonsBatchScope actionBarBatch(player);
     AscensionClassService::ProgressionBatchScope batch(AscensionClassService::Instance(), player, false);
     uint32 removed = 0;
     for (AscensionCompatData::CoATalentEntry const* entry : cls->allTalents)
