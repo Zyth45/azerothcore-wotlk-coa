@@ -266,6 +266,7 @@ public:
             { "swoop",   HandleSwoop,   SEC_GAMEMASTER, Console::Yes },
             { "crash",   HandleCrash,   SEC_GAMEMASTER, Console::Yes },
             { "pull",    HandlePull,    SEC_GAMEMASTER, Console::Yes },
+            { "surrender", HandleSurrender, SEC_GAMEMASTER, Console::Yes },
         };
         static ChatCommandTable commandTable =
         {
@@ -394,6 +395,20 @@ public:
         return true;
     }
 
+    static bool HandleSurrender(ChatHandler* handler)
+    {
+        Creature* boss = FindActiveBoss();
+        uint32 const phase = boss && boss->AI() ? boss->AI()->GetData(DATA_PHASE) : PHASE_DONE;
+        if (phase == PHASE_PATROL || phase == PHASE_DONE)
+        {
+            handler->SendErrorMessage("No Greench is in a fight.");
+            return false;
+        }
+        boss->AI()->DoAction(ACTION_FORCE_SURRENDER);
+        handler->SendSysMessage("The Greench surrenders.");
+        return true;
+    }
+
 private:
     static Creature* FlyingBoss(ChatHandler* handler)
     {
@@ -441,7 +456,8 @@ public:
 
 void AddSC_CoAWinterVeilGreench()
 {
-    for (uint32 item : { ITEM_CANDY_CANE_LASSO, ITEM_RETURNED_PRESENT, ITEM_LITTLE_GREENCH })
+    for (uint32 item : { ITEM_CANDY_CANE_LASSO, ITEM_RETURNED_PRESENT, ITEM_LITTLE_GREENCH,
+        ITEM_RED_CHRISTMAS_VESTMENTS, ITEM_GREEN_CHRISTMAS_VESTMENTS })
         Ascension::ClientItemPatches::Instance().Register(item);
     new winter_veil_greench_schedule();
     new winter_veil_greench_pin();

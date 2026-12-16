@@ -53,10 +53,12 @@ enum GameObjects : uint32
 
 enum Items : uint32
 {
-    ITEM_CANDY_CANE_LASSO  = 9426000,
-    ITEM_RETURNED_PRESENT  = 9426001,
-    ITEM_LITTLE_GREENCH    = 9426002,
-    ITEM_RUDOLTHORNS_REINS = 173178,
+    ITEM_CANDY_CANE_LASSO          = 9426000,
+    ITEM_RETURNED_PRESENT          = 9426001,
+    ITEM_LITTLE_GREENCH            = 9426002,
+    ITEM_RED_CHRISTMAS_VESTMENTS   = 9426003,
+    ITEM_GREEN_CHRISTMAS_VESTMENTS = 9426004,
+    ITEM_RUDOLTHORNS_REINS         = 173178,
 };
 
 enum Spells : uint32
@@ -73,8 +75,7 @@ enum Spells : uint32
     SPELL_AVALANCHE          = 9426008,
     SPELL_BELLY_FLOP         = 9426010,
     SPELL_SNOWBALL_BARRAGE   = 9426011,
-    SPELL_BLIZZARD           = 9426012,
-    SPELL_BLIZZARD_SHARDS    = 9426016,
+    SPELL_BLIZZARD           = 9426016,
     SPELL_TANTRUM            = 9426013,
 };
 
@@ -90,6 +91,7 @@ enum Actions : int32
     ACTION_DESPAWN      = 8,
     ACTION_ALLOW_PULL   = 9,
     ACTION_SLEIGH_ENGAGE = 10,
+    ACTION_FORCE_SURRENDER = 11,
 };
 
 enum Says : uint8
@@ -122,19 +124,22 @@ enum Phases : uint32
 };
 
 constexpr uint32 GAME_EVENT_WINTER_VEIL = 2;
-constexpr float ARENA_RADIUS = 60.0f;
-constexpr float ENCOUNTER_RADIUS = 100.0f;
+constexpr uint32 LOCKOUT_MAP = 892;
 
 struct Settings
 {
     bool enabled = false;
-    uint32 baseHealth = 33220000;
-    uint32 healthPerExtraPlayer = 1993200;
+    uint32 baseHealth = 18001088;
+    uint32 healthPerExtraPlayer = 1080065;
     uint32 minPlayers = CoAGreench::MinParticipants;
     uint32 warningMinutes = 20;
     uint32 intervalHours = 3;
     uint32 despawnMinutes = 60;
-    float clearRadius = 50.0f;
+    float treeDistance = 50.0f;
+    float arenaRadius = 85.0f;
+    float clearRadius = 100.0f;
+    CoAGreench::ArenaRadii radii = CoAGreench::ArenaRadiiFor(50.0f, 85.0f, 100.0f);
+    bool showLockout = true;
     uint32 clearRespawnSeconds = 300;
     uint32 giftPeriodDays = 2;
     int32 giftAnchorYear = 2026;
@@ -179,8 +184,8 @@ inline Settings LoadSettings()
 {
     Settings s;
     s.enabled = sConfigMgr->GetOption<bool>("CoA.WinterVeilGreench.Enable", false);
-    s.baseHealth = std::max<uint32>(1, sConfigMgr->GetOption<uint32>("CoA.WinterVeilGreench.BaseHealth", 33220000));
-    s.healthPerExtraPlayer = sConfigMgr->GetOption<uint32>("CoA.WinterVeilGreench.HealthPerExtraPlayer", 1993200);
+    s.baseHealth = std::max<uint32>(1, sConfigMgr->GetOption<uint32>("CoA.WinterVeilGreench.BaseHealth", 18001088));
+    s.healthPerExtraPlayer = sConfigMgr->GetOption<uint32>("CoA.WinterVeilGreench.HealthPerExtraPlayer", 1080065);
     s.minPlayers = std::max<uint32>(1, sConfigMgr->GetOption<uint32>("CoA.WinterVeilGreench.MinPlayers", CoAGreench::MinParticipants));
     if (MinPlayersOverride())
         s.minPlayers = MinPlayersOverride();
@@ -188,7 +193,11 @@ inline Settings LoadSettings()
     s.intervalHours = CoAGreench::ValidIntervalHours(sConfigMgr->GetOption<uint32>("CoA.WinterVeilGreench.IntervalHours",
         CoAGreench::DefaultIntervalHours));
     s.despawnMinutes = std::max<uint32>(1, sConfigMgr->GetOption<uint32>("CoA.WinterVeilGreench.DespawnMinutes", 60));
-    s.clearRadius = std::max(0.0f, sConfigMgr->GetOption<float>("CoA.WinterVeilGreench.ClearRadius", 50.0f));
+    s.treeDistance = sConfigMgr->GetOption<float>("CoA.WinterVeilGreench.TreeDistance", 50.0f);
+    s.arenaRadius = sConfigMgr->GetOption<float>("CoA.WinterVeilGreench.ArenaRadius", 85.0f);
+    s.clearRadius = std::max(0.0f, sConfigMgr->GetOption<float>("CoA.WinterVeilGreench.ClearRadius", 100.0f));
+    s.radii = CoAGreench::ArenaRadiiFor(s.treeDistance, s.arenaRadius, s.clearRadius);
+    s.showLockout = sConfigMgr->GetOption<bool>("CoA.WinterVeilGreench.ShowLockout", true);
     s.clearRespawnSeconds = sConfigMgr->GetOption<uint32>("CoA.WinterVeilGreench.ClearRespawnMinutes", 5) * 60;
     if (ClearRespawnSecondsOverride())
         s.clearRespawnSeconds = ClearRespawnSecondsOverride();
@@ -216,11 +225,9 @@ public:
         _entries.try_emplace(guid);
     }
 
-    void OnDamage(ObjectGuid guid, uint32 nowMs)
+    void OnDamage(ObjectGuid guid)
     {
-        Entry& entry = _entries[guid];
-        entry.damaged = true;
-        entry.lastHitMs = nowMs;
+        _entries[guid].damaged = true;
     }
 
     uint32 UpdatePeak(uint32 current)
@@ -240,13 +247,10 @@ public:
         return guids;
     }
 
-    bool HasDamaged(ObjectGuid guid, uint32 nowMs, uint32& msSinceLastHit) const
+    bool HasDamaged(ObjectGuid guid) const
     {
         auto itr = _entries.find(guid);
-        if (itr == _entries.end() || !itr->second.damaged)
-            return false;
-        msSinceLastHit = nowMs - itr->second.lastHitMs;
-        return true;
+        return itr != _entries.end() && itr->second.damaged;
     }
 
     void Reset()
@@ -259,7 +263,6 @@ private:
     struct Entry
     {
         bool damaged = false;
-        uint32 lastHitMs = 0;
     };
 
     std::unordered_map<ObjectGuid, Entry> _entries;
