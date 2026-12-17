@@ -65,6 +65,7 @@
 #include "Guild.h"
 #include "GuildMgr.h"
 #include "InstanceScript.h"
+#include "InstanceSaveMgr.h"
 #include "Item.h"
 #include "LFGMgr.h"
 #include "LFGPackets.h"
@@ -7069,6 +7070,12 @@ private:
             return stable ? std::count_if(stable->StabledPets.begin(), stable->StabledPets.end(),
                 [](Optional<PetStable::PetInfo> const& pet) { return pet.has_value(); }) : 0;
         }
+        if (metric == "permanent_instance_bind")
+        {
+            InstancePlayerBind const* bind = sInstanceSaveMgr->PlayerGetBoundInstance(player->GetGUID(),
+                step.get<uint32>("id"), RAID_DIFFICULTY_10MAN_NORMAL);
+            return bind && bind->perm;
+        }
         if (metric == "instance_binds_listed")
             return ListedInstanceBinds(step);
         if (metric == "stable_result")
@@ -9567,6 +9574,24 @@ private:
         record.put("mutants_active", SpellModMutants::Count(player));
     }
 
+    void CompleteAchievement(Player* player, Tree const& step)
+    {
+        AchievementEntry const* achievement = sAchievementStore.LookupEntry(step.get<uint32>("achievement"));
+        Require(achievement != nullptr, "complete_achievement needs an achievement from Achievement.dbc");
+        if (!step.get<bool>("stored", false))
+        {
+            player->CompletedAchievement(achievement);
+            Require(player->HasAchieved(achievement->ID), "The achievement was not completed");
+            return;
+        }
+        Require(!player->HasAchieved(achievement->ID), "Stored fixture achievement is already completed");
+        CharacterDatabase.DirectExecute(
+            "INSERT INTO character_achievement (guid, achievement, date) VALUES ({}, {}, {})",
+            player->GetGUID().GetCounter(), achievement->ID, GameTime::GetGameTime().count());
+        Require(CharacterDatabase.Query("SELECT 1 FROM character_achievement WHERE guid = {} AND achievement = {}",
+            player->GetGUID().GetCounter(), achievement->ID) != nullptr, "The stored achievement was not written");
+    }
+
     void Act(Tree const& step, Tree& record)
     {
         std::string action = step.get<std::string>("action");
@@ -9713,12 +9738,35 @@ private:
             record.put("loot_items", loot.items.size());
             return;
         }
+        if (action == "complete_achievement")
+        {
+            CompleteAchievement(player, step);
+            return;
+        }
         if (auto const found = _actors.find(id); found != _actors.end())
             found->second.lastBuyOrdinal = found->second.packetOrdinal;
         uint32 spell = step.get<uint32>("spell", 0);
         if (action == "learn" || action == "unlearn" || action == "cast" || action == "cast_no_target" ||
             action == "cast_charm")
             Require(sSpellMgr->GetSpellInfo(spell) != nullptr, "Unknown spell: " + std::to_string(spell));
+        if (action == "auto_equip")
+        {
+            Item const* item = player->GetItemByEntry(step.get<uint32>("item"));
+            Require(item != nullptr && !item->IsEquipped(), "Auto-equip needs an owned, unequipped item");
+            WorldPacket packet(CMSG_AUTOEQUIP_ITEM, 2);
+            packet << uint8(item->GetBagSlot()) << uint8(item->GetSlot());
+            WorldPackets::Item::AutoEquipItem request(std::move(packet));
+            request.Read();
+            Require(request.SourceBag == item->GetBagSlot() && request.SourceSlot == item->GetSlot(),
+                "Auto-equip packet did not round-trip");
+            player->GetSession()->HandleAutoEquipItemOpcode(request);
+            std::string result = "not equipped";
+            for (uint8 slot = EQUIPMENT_SLOT_START; slot < EQUIPMENT_SLOT_END; ++slot)
+                if (player->GetItemByPos(INVENTORY_SLOT_BAG_0, slot) == item)
+                    result = "equipped in slot " + std::to_string(slot);
+            record.put("result", result);
+            return;
+        }
         if (action == "cast" && step.get<bool>("triggered", false))
         {
             Unit* target = step.get_optional<std::string>("target") ? GetUnit(step.get<std::string>("target")) : player;
