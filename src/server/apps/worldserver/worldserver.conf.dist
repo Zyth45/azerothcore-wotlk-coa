@@ -1200,6 +1200,19 @@ MaxWhoListReturns = 49
 Who.ShowBots = 1
 
 #
+#    UnseenBots.AuraTargetInterval
+#        Description: Time (in milliseconds) between two searches for the targets of an aura, around bots no
+#                     player can see: in the open world, no player in the group of the bot nor near it. It is
+#                     500 for everyone else, and again as soon as a player comes near. Ground effects, auras on
+#                     enemies and auras that heal or hurt over time always keep 500. With thousands of bots these
+#                     searches take a large part of the time of the server.
+#                     Can be changed while the server runs (.reload config).
+#        Default:     2500
+#                     0 - (Disabled, 500 for all)
+
+UnseenBots.AuraTargetInterval = 2500
+
+#
 #    PreventAFKLogout
 #        Description: Prevent players AFK from being logged out
 #        Default:     0 - (Disabled)

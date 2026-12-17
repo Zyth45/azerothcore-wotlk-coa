@@ -17,6 +17,7 @@
 
 #include "ArenaSpectator.h"
 #include "AscensionMergedAuraIcons.h"
+#include "AuraTargetMapPace.h"
 #include "CellImpl.h"
 #include "Common.h"
 #include "GameTime.h"
@@ -42,9 +43,6 @@
 //  there is probably some underlying problem with imports which should properly addressed
 //  see: https://github.com/azerothcore/azerothcore-wotlk/issues/9766
 #include "GridNotifiersImpl.h"
-
-// update aura target map every 500 ms instead of every update - reduce amount of grid searcher calls
-static constexpr int32 UPDATE_TARGET_MAP_INTERVAL = 500;
 
 AuraApplication::AuraApplication(Unit* target, Unit* caster, Aura* aura, uint8 effMask):
     _target(target), _base(aura), _removeMode(AURA_REMOVE_NONE), _slot(MAX_AURAS),
@@ -387,7 +385,7 @@ Aura::Aura(SpellInfo const* spellproto, WorldObject* owner, Unit* caster, Item* 
     m_spellInfo(spellproto), m_casterGuid(casterGUID ? casterGUID : caster->GetGUID()),
     m_castItemGuid(itemGUID ? itemGUID : castItem ? castItem->GetGUID() : ObjectGuid::Empty), m_castItemEntry(castItem ? castItem->GetEntry() : 0), m_applyTime(GameTime::GetGameTime().count()),
     m_applySequence(auraApplySequence.fetch_add(1, std::memory_order_relaxed)),
-    m_owner(owner), m_timeCla(0), m_updateTargetMapInterval(0),
+    m_owner(owner), m_timeCla(0), m_updateTargetMapInterval(0), m_slowTargetMap(false),
     m_casterLevel(caster ? caster->GetLevel() : m_spellInfo->SpellLevel), m_procCharges(0), m_stackAmount(1),
     m_isRemoved(false), m_isSingleTarget(false), m_isUsingCharges(false), m_isReflected(false),
     m_triggeredByAuraSpellInfo(nullptr)
@@ -564,12 +562,64 @@ void Aura::_Remove(AuraRemoveMode removeMode)
     }
 }
 
+// How often this aura may look for its targets, as both its owner and its caster belong to bots no player can see.
+// 0: the normal pace. Both values were written by MapMgr::Update while no map was being updated.
+int32 Aura::GetUnseenTargetMapInterval(Unit const* caster) const
+{
+    Unit const* owner = m_owner->ToUnit();
+    if (!owner || !caster)
+        return 0;
+
+    Map const* map = owner->FindMap();
+    if (!map || map->Instanceable())
+        return 0;
+
+    Player const* ownerPlayer = owner->GetCharmerOrOwnerPlayerOrPlayerItself();
+    if (!ownerPlayer || !ownerPlayer->GetUnseenTargetMapInterval())
+        return 0;
+
+    if (caster != owner)
+    {
+        Player const* casterPlayer = caster->GetCharmerOrOwnerPlayerOrPlayerItself();
+        if (!casterPlayer || !casterPlayer->GetUnseenTargetMapInterval())
+            return 0;
+    }
+
+    return ownerPlayer->GetUnseenTargetMapInterval();
+}
+
+bool Aura::CanWaitForTargetMap() const
+{
+    bool enemyArea = false;
+    bool periodic = false;
+    for (uint8 i = 0; i < MAX_SPELL_EFFECTS; ++i)
+    {
+        if (!m_effects[i])
+            continue;
+
+        enemyArea |= m_spellInfo->Effects[i].Effect == SPELL_EFFECT_APPLY_AREA_AURA_ENEMY;
+        periodic |= m_effects[i]->IsPeriodic();
+    }
+
+    bool scriptPicksTargets = false;
+    for (AuraScript* script : m_loadedScripts)
+        scriptPicksTargets |= script->DoCheckAreaTarget.size() != 0;
+
+    return AuraTargetMapPace::CanWait(GetType() == UNIT_AURA_TYPE, enemyArea, periodic, m_spellInfo->IsChanneled(),
+        scriptPicksTargets, GetMaxDuration());
+}
+
 void Aura::UpdateTargetMap(Unit* caster, bool apply)
 {
     if (IsRemoved())
         return;
 
-    m_updateTargetMapInterval = UPDATE_TARGET_MAP_INTERVAL;
+    // every 500 ms instead of every update, less often around bots no player can see: fewer grid searches
+    int32 unseenInterval = GetUnseenTargetMapInterval(caster);
+    if (unseenInterval && !CanWaitForTargetMap())
+        unseenInterval = 0;
+    m_updateTargetMapInterval = AuraTargetMapPace::Next(unseenInterval, m_slowTargetMap, m_applySequence);
+    m_slowTargetMap = unseenInterval > AuraTargetMapPace::NORMAL;
 
     // fill up to date target list
     //       target, effMask
@@ -784,6 +834,10 @@ void Aura::UpdateOwner(uint32 diff, WorldObject* owner)
     }
 
     Update(diff, caster);
+
+    if (m_slowTargetMap && m_updateTargetMapInterval > AuraTargetMapPace::NORMAL)
+        m_updateTargetMapInterval =
+            AuraTargetMapPace::Remaining(m_updateTargetMapInterval, GetUnseenTargetMapInterval(caster) != 0);
 
     if (m_updateTargetMapInterval <= int32(diff))
         UpdateTargetMap(caster);

@@ -2376,6 +2376,11 @@ public:
     void SetArenaPoints(uint32 value);
 
     // duel health and mana reset methods
+    // Milliseconds between two target searches of the auras around a bot no player can see, 0 for everyone else.
+    // Written by MapMgr::Update while no map is being updated, only read by the maps.
+    [[nodiscard]] int32 GetUnseenTargetMapInterval() const { return _unseenTargetMapInterval; }
+    void SetUnseenTargetMapInterval(int32 interval) { _unseenTargetMapInterval = interval; }
+
     void SaveHealthBeforeDuel()     { healthBeforeDuel = GetHealth(); }
     void SaveManaBeforeDuel()       { manaBeforeDuel = GetPower(POWER_MANA); }
     void RestoreHealthAfterDuel()   { SetHealth(healthBeforeDuel); }
@@ -3335,6 +3340,8 @@ private:
     bool _expectingChangeTransport;
     uint32 _pendingFlightChangeCounter;
     uint32 _mapChangeOrderCounter;
+
+    int32 _unseenTargetMapInterval = 0;
 };
 
 void AddItemsSetItem(Player* player, Item* item);
