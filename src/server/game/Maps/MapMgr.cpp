@@ -467,7 +467,12 @@ void MapMgr::UpdateUnseenBots(uint32 diff)
     {
         std::shared_lock<std::shared_mutex> lock(*HashMapHolder<Player>::GetLock());
         for (auto const& [guid, player] : ObjectAccessor::GetPlayers())
-            (player->GetSession()->IsHeadlessBot() ? bots : realPlayers).push_back(player);
+        {
+            if (WorldSession const* session = player->GetSession())
+                (session->IsHeadlessBot() ? bots : realPlayers).push_back(player);
+            else
+                player->SetUnseenTargetMapInterval(0);
+        }
     }
 
     std::vector<Spot> spots;
