@@ -18,6 +18,7 @@
 #include "MapMgr.h"
 #include "AuraTargetMapPace.h"
 #include "Chat.h"
+#include "Config.h"
 #include "DatabaseEnv.h"
 #include "GameTime.h"
 #include "GridDefines.h"
@@ -453,6 +454,11 @@ void MapMgr::UpdateUnseenBots(uint32 diff)
         return;
     }
     _unseenBotsTimer = AuraTargetMapPace::REFRESH;
+
+    AuraTargetMapPace::ownerFastPath.store(
+        sConfigMgr->GetOption<bool>("Aura.OwnerFastPath", true, false), std::memory_order_relaxed);
+    AuraTargetMapPace::ownerFastPathCheck.store(
+        sConfigMgr->GetOption<bool>("Aura.OwnerFastPath.Check", false, false), std::memory_order_relaxed);
 
     struct Spot
     {

@@ -78,3 +78,34 @@ TEST(AuraTargetMapPaceTest, APlayerComingEndsTheWait)
     EXPECT_EQ(Remaining(2800, false), NORMAL);
     EXPECT_EQ(Remaining(120, false), 120);
 }
+
+TEST(AuraTargetMapPaceTest, OwnerServedNeedsEveryCondition)
+{
+    OwnerState served;
+    served.onUnit = true;
+    served.effects = 0x3;
+    served.plainEffects = 0x3;
+    served.applications = 1;
+    served.onOwner = true;
+    served.appliedEffects = 0x3;
+    served.ownerInWorld = true;
+    EXPECT_TRUE(OwnerServed(served));
+
+    auto without = [&served](auto change)
+    {
+        OwnerState state = served;
+        change(state);
+        return OwnerServed(state);
+    };
+    EXPECT_FALSE(without([](OwnerState& s) { s.onUnit = false; }));              // ground effect
+    EXPECT_FALSE(without([](OwnerState& s) { s.scriptPicksTargets = true; }));
+    EXPECT_FALSE(without([](OwnerState& s) { s.plainEffects = 0x1; }));          // one effect is an area
+    EXPECT_FALSE(without([](OwnerState& s) { s.applications = 0; }));            // not applied yet
+    EXPECT_FALSE(without([](OwnerState& s) { s.applications = 2; }));
+    EXPECT_FALSE(without([](OwnerState& s) { s.onOwner = false; }));
+    EXPECT_FALSE(without([](OwnerState& s) { s.beingRemoved = true; }));
+    EXPECT_FALSE(without([](OwnerState& s) { s.appliedEffects = 0x1; }));        // an effect is missing
+    EXPECT_FALSE(without([](OwnerState& s) { s.appliedEffects = 0x7; }));        // or one too many
+    EXPECT_FALSE(without([](OwnerState& s) { s.ownerInWorld = false; }));
+    EXPECT_FALSE(without([](OwnerState& s) { s.effects = s.plainEffects = s.appliedEffects = 0; }));
+}

@@ -609,6 +609,56 @@ bool Aura::CanWaitForTargetMap() const
         scriptPicksTargets, GetMaxDuration());
 }
 
+// True when UpdateTargetMap could only find what is already there: see AuraTargetMapPace::OwnerServed.
+static bool IsOwnerServed(Aura* aura)
+{
+    Aura::ApplicationMap const& applications = aura->GetApplicationMap();
+    if (applications.size() != 1 || aura->GetType() != UNIT_AURA_TYPE)
+        return false;
+
+    AuraTargetMapPace::OwnerState state;
+    state.onUnit = true;
+    state.applications = applications.size();
+    for (uint8 i = 0; i < MAX_SPELL_EFFECTS; ++i)
+    {
+        if (!aura->HasEffect(i))
+            continue;
+
+        state.effects |= 1 << i;
+        if (aura->GetSpellInfo()->Effects[i].Effect == SPELL_EFFECT_APPLY_AURA)
+            state.plainEffects |= 1 << i;
+    }
+
+    Unit const* owner = aura->GetUnitOwner();
+    AuraApplication const* application = applications.begin()->second;
+    state.onOwner = application->GetTarget() == owner;
+    state.beingRemoved = application->GetRemoveMode() != AURA_REMOVE_NONE;
+    state.appliedEffects = application->GetEffectMask();
+    state.ownerInWorld = owner->IsInWorld() && !owner->IsDuringRemoveFromWorld();
+    for (AuraScript* script : aura->m_loadedScripts)
+        state.scriptPicksTargets |= script->DoCheckAreaTarget.size() != 0;
+
+    return AuraTargetMapPace::OwnerServed(state);
+}
+
+// Aura.OwnerFastPath.Check: the search ran although the fast path would have skipped it, and has to find nothing to do.
+static void CheckOwnerServed(Aura const* aura, std::size_t toAdd, std::size_t toRemove)
+{
+    static std::atomic<uint64> checked{0};
+    static std::atomic<uint64> wrong{0};
+
+    if (toAdd || toRemove)
+    {
+        ++wrong;
+        LOG_ERROR("spells.aura", "Aura owner fast path: aura {} of {} would have been skipped, but the search adds {} "
+            "and removes {} target(s).", aura->GetId(), aura->GetOwner()->GetGUID().ToString(), toAdd, toRemove);
+    }
+
+    uint64 const total = ++checked;
+    if (total == 1 || total % 100000 == 0)
+        LOG_INFO("server.loading", "Aura owner fast path: {} searches checked, {} wrong.", total, wrong.load());
+}
+
 void Aura::UpdateTargetMap(Unit* caster, bool apply)
 {
     if (IsRemoved())
@@ -620,6 +670,13 @@ void Aura::UpdateTargetMap(Unit* caster, bool apply)
         unseenInterval = 0;
     m_updateTargetMapInterval = AuraTargetMapPace::Next(unseenInterval, m_slowTargetMap, m_applySequence);
     m_slowTargetMap = unseenInterval > AuraTargetMapPace::NORMAL;
+
+    bool const ownerServed =
+        AuraTargetMapPace::ownerFastPath.load(std::memory_order_relaxed) && IsOwnerServed(this);
+    bool const checkOwnerServed =
+        ownerServed && AuraTargetMapPace::ownerFastPathCheck.load(std::memory_order_relaxed);
+    if (ownerServed && !checkOwnerServed)
+        return;
 
     // fill up to date target list
     //       target, effMask
@@ -655,6 +712,9 @@ void Aura::UpdateTargetMap(Unit* caster, bool apply)
             targets.erase(existing);
         }
     }
+
+    if (checkOwnerServed)
+        CheckOwnerServed(this, targets.size(), targetsToRemove.size());
 
     // register auras for units
     for (std::map<Unit*, uint8>::iterator itr = targets.begin(); itr != targets.end();)

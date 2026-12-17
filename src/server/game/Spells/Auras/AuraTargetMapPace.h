@@ -19,6 +19,8 @@
 #define AURA_TARGET_MAP_PACE_H
 
 #include <algorithm>
+#include <atomic>
+#include <cstddef>
 #include <cstdint>
 
 // Every aura looks for its targets again twice a second, and at thousands of bots that is a third of the whole map
@@ -56,6 +58,31 @@ inline std::int32_t Next(std::int32_t unseen, bool alreadySlow, std::uint64_t se
     if (!alreadySlow)
         return NORMAL + static_cast<std::int32_t>(spread % static_cast<std::uint32_t>(unseen - NORMAL + 1));
     return unseen + static_cast<std::int32_t>(spread % static_cast<std::uint32_t>(unseen / 5 + 1));
+}
+
+// Aura.OwnerFastPath and Aura.OwnerFastPath.Check, read again once a second by MapMgr::Update.
+inline std::atomic<bool> ownerFastPath{true};
+inline std::atomic<bool> ownerFastPathCheck{false};
+
+// An aura without any area effect has one possible target, its owner. Once it is there with all its effects, and as long
+// as no script has a say in it, the whole search can only answer "nothing to do". At the least doubt: search.
+struct OwnerState
+{
+    bool onUnit = false;              // not a ground effect
+    bool scriptPicksTargets = false;
+    std::uint8_t effects = 0;         // the effects of the aura
+    std::uint8_t plainEffects = 0;    // those that apply to the owner only
+    std::size_t applications = 0;
+    bool onOwner = false;             // the one application is on the owner
+    bool beingRemoved = false;        // that application is on its way out
+    std::uint8_t appliedEffects = 0;  // its effects
+    bool ownerInWorld = false;        // and not being removed from it
+};
+
+inline bool OwnerServed(OwnerState const& s)
+{
+    return s.onUnit && !s.scriptPicksTargets && s.effects && s.plainEffects == s.effects && s.applications == 1 &&
+        s.onOwner && !s.beingRemoved && s.appliedEffects == s.effects && s.ownerInWorld;
 }
 
 // A player came: what is left to wait is never more than the normal pace.

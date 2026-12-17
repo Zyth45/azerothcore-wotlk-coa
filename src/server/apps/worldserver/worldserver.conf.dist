@@ -1213,6 +1213,26 @@ Who.ShowBots = 1
 UnseenBots.AuraTargetInterval = 2500
 
 #
+#    Aura.OwnerFastPath
+#        Description: An aura that can only be on its owner, and is already there with all its effects, does not
+#                     search for its targets again. Same result in game, less work for the server.
+#                     Can be changed while the server runs (.reload config).
+#        Default:     1 - (Enabled)
+#                     0 - (Disabled, every aura searches again)
+
+Aura.OwnerFastPath = 1
+
+#
+#    Aura.OwnerFastPath.Check
+#        Description: For tests. Runs the full search where the fast path would have skipped it, and logs an
+#                     error when it finds something to do, with a total every 100000 searches. Saves no time.
+#                     Can be changed while the server runs (.reload config).
+#        Default:     0 - (Disabled)
+#                     1 - (Enabled, needs Aura.OwnerFastPath = 1)
+
+Aura.OwnerFastPath.Check = 0
+
+#
 #    PreventAFKLogout
 #        Description: Prevent players AFK from being logged out
 #        Default:     0 - (Disabled)
