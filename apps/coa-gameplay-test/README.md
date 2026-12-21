@@ -406,7 +406,10 @@ Optional
 `two_side: {"trade": true, "mail": false}` sets `AllowTwoSide.Trade` and `AllowTwoSide.Interaction.Mail` for that
 case (an omitted field is disabled) and is likewise run exclusively. Its optional `group` sets
 `AllowTwoSide.Interaction.Group` and `auction` sets `AllowTwoSide.Interaction.Auction`; each keeps the configured
-value when omitted. A summoned auctioneer has no spawn row, so an auction listing at one needs `auction: true`. Optional `chat_log: true`
+value when omitted. A summoned auctioneer has no spawn row, so an auction listing at one needs `auction: true`. Optional `class_model: "hero"` (`coa`, `wcr` or `hero`) stands in for `CoA.ClassModel` in the world boss relic
+rule for that case and is likewise run exclusively. Optional `creature_loot_rows: [{"entry": 64600, "item": 1550}]` adds each row to `creature_loot_template` at 100 %
+in the case's isolated world database, reloads the table, and removes the rows when the case ends; it is likewise run
+exclusively. Optional `chat_log: true`
 turns `CoA.ChatLog.Enable` on for that case and back to the configured state when it ends, and is likewise run
 exclusively; with it, `chat_log_max_pending` (1-1000000) sets `CoA.ChatLog.MaxPendingRows` for the case. Optional `battleground_kill_xp: true` turns `Battleground.GiveXPForKills` on for that case in the same
 way, and is likewise run exclusively. Optional `high_risk_materials_guaranteed: true` guarantees the
@@ -744,7 +747,8 @@ centre-screen notices a session has been sent and `notification_contains` takes 
 whether one carried it, which is how a test proves a player was told something in the middle of the
 screen and not only in chat. `area_message_contains` takes `text` the same way for the yellow centre-screen
 area messages (`SMSG_AREA_TRIGGER_MESSAGE`) a session has been sent. The cache metrics are `carried_pool_item_count` (needs `cache`,
-optional `table`: `prestigious`, `callboard`, or `loot` for the cache's item loot and its references, and
+optional `table`: `prestigious`, `callboard`, `loot` for the cache's item loot and its references, or `fire_lord`
+with `cache` 2400040 for Cache of the Fire Lord's pool across every raid difficulty, and
 optional `min_required_level`/`max_required_level` that keep only carried items in that range; optional
 `dominant_stat` keeps items whose strongest of Agility 3, Strength 4, Intellect 5 and Spirit 6 is that stat,
 and `off_stat` keeps items that carry one of those four but whose strongest is not that stat; optional `quality`
@@ -965,6 +969,7 @@ talking to its flight master does, so a scenario can request a route through it.
 `stabled_pet_count` counts a player's stabled pets, `pet_rows` counts their saved pets in `character_pet`
 (only those saved in `character_pet.slot` `slot` when given)
 and `stable_result` is the code of the last `SMSG_STABLE_RESULT` they received (0 before any).
+`permanent_instance_bind` is 1 while the player has a permanent bind (a lockout) to map `id` on `difficulty` (default 0).
 `instance_binds_listed` decodes the player's last `SMSG_QUERY_INSTANCE_BINDS_RESULT` (0x06FE): the number of
 binds it lists, only those on map `id` when given, or -1 when it carries another result than `_OK`.
 `loot_count` and `loot_entry` accept `quality` to select only unlooted items of that exact quality in the open
@@ -1503,6 +1508,7 @@ negative QuestSort id) in the last quest query response for that quest, or -1 be
 `dungeon_difficulty_packet` takes a player `actor` and `value` (0, 1 or 2), sends the native dungeon
 selection packet through the packet hook and typed session handler, and does not bypass its group or
 in-instance restrictions. `raid_difficulty_packet` does the same for raids with `value` 0-3 (3 is Ascended).
+`instance_lock_response` answers the instance lock warning of an `actor` with `accept` true or false.
 A `teleport` step with `ignore_access: true` skips the entry checks, as the scenario `location` does, so a solo
 actor can enter a raid on the difficulty it selected outside. `map_id` and `map_difficulty` observe the current
 map after a normal teleport. `keep_combat: true` teleports without the core's `CombatStop()`, so an attack
@@ -1774,6 +1780,9 @@ fake server. They do not substitute for building and running the native scenario
 
 `spell_start_unit_target` takes `spell` and is 1 when the last `SMSG_SPELL_START` the actor received for it named a
 unit target, 0 when it named none, and -1 before any; a cone cast without a unit target keeps the caster's facing.
+`spell_start_mechanic_immune` takes `spell` and `mask` (1..2^32-1) and is 1 when the last `SMSG_SPELL_START` the
+actor received for `spell` carried `CAST_FLAG_IMMUNITY` with any bit in `mask` set, 0 when that cast start had no
+matching bit or no immunity block, and -1 before any cast start is observed.
 `spell_go_count` counts the actor's native `SMSG_SPELL_GO` packets for `spell`; optional `caster` selects another
 scenario actor, `pet: true` selects the current pet, and `entry` counts packets received from any creature of that
 template, such as its own summoned wards, which are neither pets nor fixtures. Other lanes' creatures are in other
