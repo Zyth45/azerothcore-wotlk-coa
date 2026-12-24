@@ -5,6 +5,7 @@
 #include "Creature.h"
 #include "CreatureAI.h"
 #include "DBCStores.h"
+#include "GameTime.h"
 #include "Item.h"
 #include "ItemScript.h"
 #include "Log.h"
@@ -749,6 +750,16 @@ namespace
                 return;
 
             uint32 const guid = player->GetGUID().GetCounter();
+
+            // A bot has no client to draw the icon for: only the bag bonus is kept in step, once a second, spread
+            // by guid. No search for the two NPCs, no shared state, so no lock on the map threads.
+            if (player->GetSession()->IsHeadlessBot())
+            {
+                uint64 const now = uint64(GameTime::GetGameTimeMS().count()) + guid % 1000;
+                if (now / 1000 != (now - std::min<uint64>(now, p_time)) / 1000)
+                    SyncSkinpeelerBagBonus(player);
+                return;
+            }
 
             bool iconDirty = false;
             {
