@@ -1941,10 +1941,13 @@ namespace lfg
 
         // Before the teleport: a random dungeon is exempt from the limit of dungeons per hour, checked on the way in.
         // A replacement joins the run under way (not a new dungeon), which stays what it was.
-        if (randomDungeon)
-            grp->AddLfgRandomInstanceFlag();
-        else if (proposal.isNew)
-            grp->RemoveLfgRandomInstanceFlag();
+        if (proposal.isNew)
+        {
+            if (randomDungeon)
+                grp->AddLfgRandomInstanceFlag();
+            else
+                grp->RemoveLfgRandomInstanceFlag();
+        }
 
         for (Player* player : playersTeleported)
         {
