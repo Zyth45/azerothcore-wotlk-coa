@@ -3,6 +3,9 @@
  */
 
 #include "CoADungeonCompletion.h"
+#include "CoADungeonCompletionRules.h"
+#include "CombatManager.h"
+#include "Creature.h"
 #include "GameTime.h"
 #include "GlobalScript.h"
 #include "Log.h"
@@ -13,9 +16,9 @@
 
 namespace
 {
-constexpr Milliseconds CompletedCombatQuietTime = 3s;
 std::string const CompletedMapKey = "CoADungeonCompleted";
 std::string const CompletedPlayerKey = "CoADungeonCompletedCombat";
+std::string const CompletedEnemyKey = "CoADungeonCompletedEnemy";
 
 struct CompletedMapMarker : DataMap::Base
 {
@@ -24,6 +27,12 @@ struct CompletedMapMarker : DataMap::Base
 struct CompletedCombatState : DataMap::Base
 {
     Milliseconds lastActivity = 0ms;
+};
+
+struct CompletedEnemyState : DataMap::Base
+{
+    Milliseconds lastActivity = 0ms;
+    Milliseconds lastSeen = 0ms;
 };
 
 bool IsCompletedDungeon(Map* map)
@@ -40,12 +49,54 @@ void MarkCompletedCombat(Player* player)
 
 void NoteCombatActivity(Unit* unit)
 {
-    Player* player = unit ? unit->GetCharmerOrOwnerPlayerOrPlayerItself() : nullptr;
-    if (!player)
+    if (!unit)
         return;
+
+    Player* player = unit->GetCharmerOrOwnerPlayerOrPlayerItself();
+    if (!player)
+    {
+        if (unit->IsCreature() && IsCompletedDungeon(unit->FindMap()))
+        {
+            CompletedEnemyState* state = unit->CustomData.GetDefault<CompletedEnemyState>(CompletedEnemyKey);
+            state->lastActivity = state->lastSeen = GameTime::GetGameTimeMS();
+        }
+        return;
+    }
 
     if (CompletedCombatState* state = player->CustomData.Get<CompletedCombatState>(CompletedPlayerKey))
         state->lastActivity = GameTime::GetGameTimeMS();
+}
+
+// An enemy on its way, casting or hitting someone else of the group: the fight is not over for this unit.
+bool HasFightingEnemy(Unit const* unit, Milliseconds now)
+{
+    for (auto const& [guid, ref] : unit->GetCombatManager().GetPvECombatRefs())
+    {
+        Creature* enemy = ref->IsSuppressedFor(unit) ? nullptr : ref->GetOther(unit)->ToCreature();
+        if (!enemy)
+            continue;
+
+        CompletedEnemyState* state = enemy->CustomData.GetDefault<CompletedEnemyState>(CompletedEnemyKey);
+        if (CoACompletedDungeon::IsNewFight(now - state->lastSeen))
+            state->lastActivity = now;
+        state->lastSeen = now;
+
+        if (CoACompletedDungeon::StillFights({ .alive = enemy->IsAlive(), .sameMap = enemy->FindMap() == unit->FindMap(),
+            .hasTarget = enemy->GetVictim() != nullptr, .evading = enemy->IsEvadingAttacks(),
+            .quietFor = now - state->lastActivity }))
+            return true;
+    }
+    return false;
+}
+
+bool HasFightingEnemyWithPets(Player const* player, Milliseconds now)
+{
+    if (HasFightingEnemy(player, now))
+        return true;
+    for (Unit const* controlled : player->m_Controlled)
+        if (HasFightingEnemy(controlled, now))
+            return true;
+    return false;
 }
 }
 
@@ -121,10 +172,12 @@ public:
             return;
         }
 
-        if (now - state->lastActivity < CompletedCombatQuietTime)
+        if (now - state->lastActivity < CoACompletedDungeon::QuietTime)
             return;
 
-        player->CombatStopWithPets();
+        // A wing's last boss completes the dungeon with others still to fight.
+        if (!HasFightingEnemyWithPets(player, now))
+            player->CombatStopWithPets();
         state->lastActivity = now;
     }
 };
