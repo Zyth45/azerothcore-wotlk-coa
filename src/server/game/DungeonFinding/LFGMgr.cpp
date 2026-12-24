@@ -1939,13 +1939,15 @@ namespace lfg
             }
         }
 
+        // Before the teleport: a random dungeon is exempt from the limit of dungeons per hour, checked on the way in.
+        if (randomDungeon)
+            grp->AddLfgRandomInstanceFlag();
+
         for (Player* player : playersTeleported)
         {
             TeleportPlayer(player, false, teleportLocation);
         }
 
-        if (randomDungeon)
-            grp->AddLfgRandomInstanceFlag();
         if (Difficulty(dungeon->difficulty) == DUNGEON_DIFFICULTY_HEROIC)
             grp->AddLfgHeroicFlag();
 
