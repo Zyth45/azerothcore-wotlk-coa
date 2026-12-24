@@ -67,13 +67,17 @@ void NoteCombatActivity(Unit* unit)
         state->lastActivity = GameTime::GetGameTimeMS();
 }
 
-// An enemy on its way, casting or hitting someone else of the group: the fight is not over for this unit.
+bool HasGivenUpReaching(Creature const* enemy)
+{
+    return enemy->IsInEvadeMode() || enemy->IsNotReachableAndNeedRegen();
+}
+
 bool HasFightingEnemy(Unit const* unit, Milliseconds now)
 {
     for (auto const& [guid, ref] : unit->GetCombatManager().GetPvECombatRefs())
     {
         Creature* enemy = ref->IsSuppressedFor(unit) ? nullptr : ref->GetOther(unit)->ToCreature();
-        if (!enemy)
+        if (!enemy || enemy->FindMap() != unit->FindMap())
             continue;
 
         CompletedEnemyState* state = enemy->CustomData.GetDefault<CompletedEnemyState>(CompletedEnemyKey);
@@ -81,9 +85,8 @@ bool HasFightingEnemy(Unit const* unit, Milliseconds now)
             state->lastActivity = now;
         state->lastSeen = now;
 
-        if (CoACompletedDungeon::StillFights({ .alive = enemy->IsAlive(), .sameMap = enemy->FindMap() == unit->FindMap(),
-            .hasTarget = enemy->GetVictim() != nullptr, .evading = enemy->IsEvadingAttacks(),
-            .quietFor = now - state->lastActivity }))
+        if (CoACompletedDungeon::StillFights({ .alive = enemy->IsAlive(), .hasTarget = enemy->GetVictim() != nullptr,
+            .givenUp = HasGivenUpReaching(enemy), .quietFor = now - state->lastActivity }))
             return true;
     }
     return false;
@@ -175,7 +178,6 @@ public:
         if (now - state->lastActivity < CoACompletedDungeon::QuietTime)
             return;
 
-        // A wing's last boss completes the dungeon with others still to fight.
         if (!HasFightingEnemyWithPets(player, now))
             player->CombatStopWithPets();
         state->lastActivity = now;
