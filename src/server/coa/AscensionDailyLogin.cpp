@@ -12,6 +12,7 @@
 #include "PlayerScript.h"
 #include "ScriptMgr.h"
 #include "StringFormat.h"
+#include "World.h"
 #include "WorldSession.h"
 #include "WorldPacket.h"
 #include <algorithm>
@@ -85,6 +86,9 @@ end)
 
     void CompleteDailyLogin(Player* player, PreparedQueryResult const& result)
     {
+        if (World::IsStopped())
+            return;
+
         WorldSession* session = player->GetSession();
         if (!session)
             return;
@@ -198,7 +202,8 @@ end)
     class DailyLoginWorld final : public WorldScript
     {
     public:
-        DailyLoginWorld() : WorldScript("coa_daily_login_world", {WORLDHOOK_ON_STARTUP, WORLDHOOK_ON_UPDATE, WORLDHOOK_ON_SHUTDOWN}) { }
+        DailyLoginWorld() : WorldScript("coa_daily_login_world",
+            {WORLDHOOK_ON_STARTUP, WORLDHOOK_ON_UPDATE, WORLDHOOK_ON_SHUTDOWN}) { }
 
         void OnUpdate(uint32) override
         {
@@ -206,9 +211,6 @@ end)
             commits.ProcessReadyCallbacks();
         }
 
-        // A reward claimed just before the stop still waits for its database commit. Finish it while the scripts and
-        // the database are there: left to the exit of the process, its mailed items were destroyed after the scripts
-        // (crash) and its tokens never reached the Realm Bound reserve.
         void OnShutdown() override
         {
             std::lock_guard lock(commitLock);
