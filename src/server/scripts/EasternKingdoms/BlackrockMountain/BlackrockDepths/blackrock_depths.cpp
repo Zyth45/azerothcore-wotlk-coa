@@ -149,7 +149,12 @@ public:
             return true;
         for (DungeonEncounter const* encounter : *encounters)
             if (encounter->creditType == ENCOUNTER_CREDIT_KILL_CREATURE && encounter->creditEntry == creditEntry)
+            {
+                // CoA: on Mythic, Panzor and Ambassador Flamelash share the encounter number of Gerstahn and Roccor, so the mask cannot tell them apart
+                if (map->GetDifficulty() == DUNGEON_DIFFICULTY_EPIC)
+                    return instance->GetData(creditEntry == NPC_LORD_ROCCOR ? DATA_ROCCOR_DEAD : DATA_GERSTAHN_DEAD);
                 return instance->GetCompletedEncounterMask() & (1u << encounter->dbcEntry->encounterIndex);
+            }
         return true;
     }
 
