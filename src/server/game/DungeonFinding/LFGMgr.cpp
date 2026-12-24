@@ -294,6 +294,21 @@ namespace lfg
                 if (LFGDungeonEntry const* entry = sLFGDungeonStore.LookupEntry(id); entry && entry->TargetLevelMin && entry->TargetLevelMin < dungeon.minlevel)
                     dungeon.minlevel = uint8(entry->TargetLevelMin);
 
+        // CoA: LFGDungeons.dbc is extracted from the player's client, and older clients stop most Classic dungeons at 59:
+        // a character of the maximum level was refused by all of them. Newer clients say 60, and nothing changes there.
+        if (maxExpansion < EXPANSION_WRATH_OF_THE_LICH_KING)
+        {
+            uint8 const maxPlayerLevel = uint8(sWorld->getIntConfig(CONFIG_MAX_PLAYER_LEVEL));
+            uint32 raised = 0;
+            for (auto& [id, dungeon] : LfgDungeonStore)
+                if (dungeon.type == LFG_TYPE_DUNGEON && dungeon.expansion == EXPANSION_CLASSIC && dungeon.difficulty == DUNGEON_DIFFICULTY_NORMAL && dungeon.maxlevel < maxPlayerLevel)
+                {
+                    dungeon.maxlevel = maxPlayerLevel;
+                    ++raised;
+                }
+            LOG_INFO("server.loading", ">> Dungeon Finder: {} Classic dungeons raised to level {}", raised, maxPlayerLevel);
+        }
+
         // Fill teleport locations from DB
         //                                                   0          1           2           3            4
         QueryResult result = WorldDatabase.Query("SELECT dungeonId, position_x, position_y, position_z, orientation FROM lfg_dungeon_template");
