@@ -27,6 +27,7 @@
 #include "ObjectMgr.h"
 #include "Pet.h"
 #include "Player.h"
+#include "Random.h"
 #include "Transport.h"
 
 template<class T>
@@ -289,7 +290,15 @@ void ObjectAccessor::SaveAllPlayers()
 
     HashMapHolder<Player>::MapType const& m = GetPlayers();
     for (HashMapHolder<Player>::MapType::const_iterator itr = m.begin(); itr != m.end(); ++itr)
-        itr->second->SaveToDB(false, false);
+    {
+        Player* player = itr->second;
+        player->SaveToDB(false, false);
+
+        // Every player now has the same autosave timer: without a spread, the whole world would be saved again in one
+        // tick at every PlayerSaveInterval. Same range as Player::LoadFromDB; 0 (autosave off) stays 0.
+        uint32 const nextSave = player->GetSaveTimer();
+        player->SetSaveTimer(urand(nextSave / 2, nextSave * 3 / 2));
+    }
 }
 
 Player* ObjectAccessor::FindPlayerByName(std::string const& name, bool checkInWorld)
