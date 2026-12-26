@@ -18,6 +18,7 @@
 #include "TargetedMovementGenerator.h"
 #include "Creature.h"
 #include "CreatureAI.h"
+#include "Log.h"
 #include "MoveSplineInit.h"
 #include "Pet.h"
 #include "Player.h"
@@ -155,6 +156,9 @@ bool ChaseMovementGenerator<T>::DispatchSplineToPosition(T* owner, float x, floa
         {
             if (!StrikesTarget(cOwner, GetTarget()))
                 cOwner->SetCannotReachTarget(GetTarget()->GetGUID());
+            else
+                LOG_DEBUG("entities.unit", "Creature {} found no path but strikes its target {}: not marked as out of reach",
+                    cOwner->GetEntry(), GetTarget()->GetGUID().ToString());
 
             if (cOwner->IsPet() || cOwner->IsControlledByPlayer())
                 cOwner->AttackStop();
@@ -305,7 +309,11 @@ bool ChaseMovementGenerator<T>::DoUpdate(T* owner, uint32 time_diff)
             }
 
             if (cOwner->CanNotReachTarget() && StrikesTarget(cOwner, target))
+            {
+                LOG_DEBUG("entities.unit", "Creature {} strikes its target {}: no longer marked as out of reach",
+                    cOwner->GetEntry(), target->GetGUID().ToString());
                 cOwner->SetCannotReachTarget();
+            }
         }
         else if (i_recalculateTravel)
             i_leashExtensionTimer.Reset(cOwner->GetAttackTime(BASE_ATTACK));
