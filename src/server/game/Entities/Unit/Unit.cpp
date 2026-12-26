@@ -15622,6 +15622,16 @@ float Unit::CalculateDefaultCoefficient(SpellInfo const* spellInfo, DamageEffect
 
         if (uint32 DotTicks = spellInfo->GetMaxTicks())
             DotFactor /= DotTicks;
+
+        // GetMaxTicks only knows unit auras. A ground area that lasts for days (Geddon's Burning Ground,
+        // 2105713) would share its whole duration between six ticks: count its real ticks instead.
+        if (!spellInfo->IsChanneled() && DotDuration > 5 * MINUTE * IN_MILLISECONDS)
+            for (SpellEffectInfo const& effect : spellInfo->Effects)
+                if (effect.Effect == SPELL_EFFECT_PERSISTENT_AREA_AURA && effect.Amplitude > 0)
+                {
+                    DotFactor = effect.Amplitude / 15000.0f;
+                    break;
+                }
     }
 
     int32 CastingTime = spellInfo->IsChanneled() ? spellInfo->GetDuration() : spellInfo->CalcCastTime();
