@@ -35,11 +35,12 @@ static bool IsMutualChase(Unit* owner, Unit* target)
 
 // CoA: a creature that can strike its victim reaches it, whatever the path says. Without this the mark of a failed path
 // stayed on a target in melee range: the creature evaded every hit and healed to full while it kept striking.
+// UNIT_STATE_MELEE_ATTACKING is not asked: a fear or a confusion clears it for good, and the creature strikes without it.
 static bool StrikesTarget(Creature const* owner, Unit const* target)
 {
     return !owner->IsPet() && !owner->IsControlledByPlayer()
-        && owner->GetVictim() == target && owner->HasUnitState(UNIT_STATE_MELEE_ATTACKING)
-        && owner->IsWithinMeleeRange(target) && target->isInAccessiblePlaceFor(owner)
+        && owner->GetVictim() == target && owner->IsWithinMeleeRange(target)
+        && target->isInAccessiblePlaceFor(owner)
         && owner->IsWithinLOSInMap(target);
 }
 
