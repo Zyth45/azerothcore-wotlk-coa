@@ -32,6 +32,16 @@ static bool IsMutualChase(Unit* owner, Unit* target)
     return target->GetVictim() == owner;
 }
 
+// CoA: a creature that can strike its victim reaches it, whatever the path says. Without this the mark of a failed path
+// stayed on a target in melee range: the creature evaded every hit and healed to full while it kept striking.
+static bool StrikesTarget(Creature const* owner, Unit const* target)
+{
+    return !owner->IsPet() && !owner->IsControlledByPlayer()
+        && owner->GetVictim() == target && owner->HasUnitState(UNIT_STATE_MELEE_ATTACKING)
+        && owner->IsWithinMeleeRange(target) && target->isInAccessiblePlaceFor(owner)
+        && owner->IsWithinLOSInMap(target);
+}
+
 inline float GetChaseRange(Unit const* owner, Unit const* target)
 {
     float hitboxSum = owner->GetCombatReach() + target->GetCombatReach();
@@ -143,7 +153,8 @@ bool ChaseMovementGenerator<T>::DispatchSplineToPosition(T* owner, float x, floa
     {
         if (cOwner)
         {
-            cOwner->SetCannotReachTarget(GetTarget()->GetGUID());
+            if (!StrikesTarget(cOwner, GetTarget()))
+                cOwner->SetCannotReachTarget(GetTarget()->GetGUID());
 
             if (cOwner->IsPet() || cOwner->IsControlledByPlayer())
                 cOwner->AttackStop();
@@ -292,6 +303,9 @@ bool ChaseMovementGenerator<T>::DoUpdate(T* owner, uint32 time_diff)
                 i_leashExtensionTimer.Reset(cOwner->GetAttackTime(BASE_ATTACK));
                 cOwner->UpdateLeashExtensionTime();
             }
+
+            if (cOwner->CanNotReachTarget() && StrikesTarget(cOwner, target))
+                cOwner->SetCannotReachTarget();
         }
         else if (i_recalculateTravel)
             i_leashExtensionTimer.Reset(cOwner->GetAttackTime(BASE_ATTACK));
