@@ -293,6 +293,11 @@ void TimedFleeingMovementGenerator::Finalize(Unit* owner)
     owner->RemoveUnitFlag(UNIT_FLAG_FLEEING);
     owner->ClearUnitState(UNIT_STATE_FLEEING | UNIT_STATE_FLEEING_MOVE);
 
+    // Cleared by Unit::CleanupBeforeRemoveFromMap: the flee did not end, its owner is being removed.
+    // The AI would evade and reload the addon auras, which a cleaned up unit must not receive.
+    if (!owner->IsInWorld())
+        return;
+
     if (Unit* victim = owner->GetVictim())
     {
         if (owner->IsAlive())
